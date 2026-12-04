@@ -274,7 +274,7 @@ internal class PlayerMediaSourceCoordinator(
     ): MediaSource {
         val candidateUrls = normalizeCandidateUrls(primaryUrl = url, candidates = candidates)
         val candidateUris = candidateUrls.map { it.toUri() }
-        val dataSourceFactory: DataSource.Factory =
+        val networkFactory: DataSource.Factory =
             if (candidateUris.size > 1) {
                 CdnFailoverDataSourceFactory(
                     upstreamFactory = buildBaseDataSourceFactory(referer),
@@ -283,6 +283,8 @@ internal class PlayerMediaSourceCoordinator(
             } else {
                 buildBaseDataSourceFactory(referer)
             }
+        // 点播 CDN 拒绝无 Range / 开区间 Range 的请求，每个窗口都发闭区间；窗口内仍走 CdnFailover 切线。
+        val dataSourceFactory: DataSource.Factory = BoundedRangeDataSourceFactory(networkFactory)
         val mediaItem = MediaItem.fromUri(candidateUris.firstOrNull() ?: url.toUri())
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)

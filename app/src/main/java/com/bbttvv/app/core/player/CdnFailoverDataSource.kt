@@ -141,6 +141,8 @@ internal class CdnFailoverDataSource(
 
     override fun getUri(): Uri? = upstream?.uri
 
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream?.responseHeaders ?: emptyMap()
+
     override fun close() {
         closeQuietly()
     }
