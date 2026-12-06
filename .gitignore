@@ -1,0 +1,104 @@
+# Gradle / Android build output
+.gradle/
+.kotlin/
+build/
+# Keep source packages named "build", including buildSrc task implementations.
+!**/src/**/build/
+.cxx/
+.externalNativeBuild/
+captures/
+*.apk
+*.ap_
+*.aab
+*.aar
+*.jar
+!/gradle/wrapper/gradle-wrapper.jar
+*.class
+
+# Local Android SDK and IDE state (Android Studio & IntelliJ)
+local.properties
+.idea/
+*.iml
+.project
+.classpath
+.settings/
+
+# VS Code local state
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# Signing credentials and private release config (CRITICAL SECURITY)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.pkcs12
+*.key
+.env
+.env.*
+!.env.example
+!.env.sample
+keystore.properties
+signing.properties
+local-plugins.json
+secrets.properties
+
+# Logs, diagnostics, and temporary dumps
+logs/
+perf-logs/
+tmp/
+*.log
+*.logcat
+*logcat*.txt
+build_log.txt
+focus_capture.txt
+focus_repro_*.txt
+focus-repro-*.txt
+focus-refactor-*.txt
+window_dump*.xml
+uidump.xml
+uidump_*.xml
+dynamic_tab_*.xml
+home_focus_log.txt
+release_output/
+*.hprof
+*.tmp
+*.temp
+*.bak
+*.trace
+
+# Local script caches
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+
+# Media / Screenshots / Screen recordings (Android TV debugging)
+/emu-*.png
+/screenshot*.png
+/screen-*.png
+/debug-*.png
+*.mp4
+*.gif
+
+# OS and editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+*.swp
+*.swo
+*~
+
+# Development plans, tasks, walkthroughs and test reports
+/.codex/
+/.local/
+/plans/
+/reports/
+打包正式版.bat
+/UPSTREAM_PORT_REPORT_*.md
+/upstream-port-manifest*.json

@@ -1,0 +1,177 @@
+package com.bbttvv.app.core.player
+
+import android.content.Context
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.BandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultAllocator
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import com.bbttvv.app.core.network.NetworkModule
+import com.bbttvv.app.core.network.resolveAppUserAgent
+import com.bbttvv.app.core.store.PlayerSettingsCache
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class PlayerBufferConfiguration(isOnDemand: Boolean = false) {
+    val policy = resolvePlayerBufferPolicy(isOnDemand = isOnDemand)
+    val allocator = DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE)
+    val bufferedBytes: Int get() = allocator.totalBytesAllocated
+}
+
+/**
+ * 创建配置好的 ExoPlayer 实例
+ *
+ * 配置包括：OkHttp DataSource、统一 TV 缓冲策略、
+ * AppRenderersFactory 解码器 fallback、SeekParameters.CLOSEST_SYNC、
+ * VolumeBalanceAudioProcessor 音量均衡。
+ *
+ * @param context Android 上下文
+ * @param transferListener 数据传输监听器
+ * @param audioBalanceLevel 音量均衡级别
+ * @param audioPassthrough 是否音频直通
+ * @return 配置好的 ExoPlayer 实例
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal fun createConfiguredPlayer(
+    context: Context,
+    transferListener: TransferListener? = null,
+    audioBalanceLevel: AudioBalanceLevel = VolumeBalanceController.getLevel(),
+    audioPassthrough: Boolean = PlayerSettingsCache.getAudioPassthrough(),
+    bufferConfiguration: PlayerBufferConfiguration = PlayerBufferConfiguration(),
+): ExoPlayer {
+    val appContext = context.applicationContext
+    val headers = mapOf(
+        "Referer" to "https://www.bilibili.com",
+        "User-Agent" to resolveAppUserAgent(appContext)
+    )
+    val dataSourceFactory = OkHttpDataSource.Factory(NetworkModule.playbackOkHttpClient)
+        .setDefaultRequestProperties(headers)
+
+    val audioAttributes = AudioAttributes.Builder()
+        .setUsage(C.USAGE_MEDIA)
+        .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+        .build()
+
+    val bufferPolicy = bufferConfiguration.policy
+
+    val volumeBalanceProcessor = VolumeBalanceAudioProcessor(level = audioBalanceLevel)
+    VolumeBalanceController.registerProcessor(volumeBalanceProcessor)
+
+    val renderersFactory = AppRenderersFactory(appContext, volumeBalanceProcessor, audioPassthrough)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        .setEnableDecoderFallback(true)
+
+    val trackSelector = if (audioPassthrough) {
+        DefaultTrackSelector(appContext).apply {
+            setParameters(
+                buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            )
+        }
+    } else {
+        DefaultTrackSelector(appContext)
+    }
+
+    return ExoPlayer.Builder(appContext)
+        .setRenderersFactory(renderersFactory)
+        .setTrackSelector(trackSelector)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .apply {
+            if (transferListener != null) {
+                // Media3 passes this listener to explicit media sources as well as the default factory.
+                setBandwidthMeter(
+                    PlaybackBandwidthMeter(DefaultBandwidthMeter.getSingletonInstance(appContext), transferListener)
+                )
+            }
+        }
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setAllocator(bufferConfiguration.allocator)
+                .setBufferDurationsMs(
+                    bufferPolicy.minBufferMs,
+                    bufferPolicy.maxBufferMs,
+                    bufferPolicy.bufferForPlaybackMs,
+                    bufferPolicy.bufferForPlaybackAfterRebufferMs
+                )
+                .setTargetBufferBytes(bufferPolicy.targetBufferBytes)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        )
+        .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        .setAudioAttributes(audioAttributes, true)
+        .setHandleAudioBecomingNoisy(true)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build()
+        .apply {
+            volume = PlayerSettingsCache.getVolumeCalibrationScale()
+            if (!audioPassthrough) {
+                playbackParameters = PlaybackParameters(PlayerSettingsCache.getPreferredPlaybackSpeed())
+            }
+            playWhenReady = true
+        }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class PlaybackBandwidthMeter(
+    private val bandwidthMeter: DefaultBandwidthMeter,
+    private val playbackTransferListener: TransferListener,
+) : BandwidthMeter by bandwidthMeter, TransferListener {
+    override fun getTransferListener(): TransferListener = this
+
+    override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        bandwidthMeter.onTransferInitializing(source, dataSpec, isNetwork)
+        playbackTransferListener.onTransferInitializing(source, dataSpec, isNetwork)
+    }
+
+    override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        bandwidthMeter.onTransferStart(source, dataSpec, isNetwork)
+        playbackTransferListener.onTransferStart(source, dataSpec, isNetwork)
+    }
+
+    override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+        bandwidthMeter.onBytesTransferred(source, dataSpec, isNetwork, bytesTransferred)
+        playbackTransferListener.onBytesTransferred(source, dataSpec, isNetwork, bytesTransferred)
+    }
+
+    override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+        bandwidthMeter.onTransferEnd(source, dataSpec, isNetwork)
+        playbackTransferListener.onTransferEnd(source, dataSpec, isNetwork)
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class AppRenderersFactory(
+    context: Context,
+    private val volumeBalanceProcessor: VolumeBalanceAudioProcessor,
+    private val audioPassthrough: Boolean,
+) : DefaultRenderersFactory(context) {
+    override fun buildAudioSink(
+        context: Context,
+        enableFloatOutput: Boolean,
+        enableAudioTrackPlaybackParams: Boolean
+    ): AudioSink {
+        val audioProcessors: Array<AudioProcessor> = if (audioPassthrough) {
+            emptyArray()
+        } else {
+            arrayOf(StereoBalanceAudioProcessor(), volumeBalanceProcessor)
+        }
+        return DefaultAudioSink.Builder(context)
+            .setEnableFloatOutput(enableFloatOutput)
+            .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
+            .setAudioProcessors(audioProcessors)
+            .build()
+    }
+}
