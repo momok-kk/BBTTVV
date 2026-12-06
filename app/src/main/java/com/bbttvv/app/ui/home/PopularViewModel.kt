@@ -6,7 +6,6 @@ import com.bbttvv.app.core.paging.PagedFeedGridState
 import com.bbttvv.app.core.paging.appliedOrNull
 import com.bbttvv.app.core.plugin.PluginManager
 import com.bbttvv.app.core.plugin.FeedKind
-import com.bbttvv.app.core.plugin.json.JsonPluginManager
 import com.bbttvv.app.core.util.Logger
 import com.bbttvv.app.data.model.response.VideoItem
 import com.bbttvv.app.data.repository.FeedRepository
@@ -18,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class PopularCategory(
@@ -52,10 +53,16 @@ data class PopularUiState(
 )
 
 class PopularViewModel : ViewModel() {
+    private class CategoryFeed {
+        val grid = PagedFeedGridState<Int, VideoItem, VideoItem>(initialKey = 1)
+        val operations = Mutex()
+        var loadPending = false
+    }
+
     private val _uiState = MutableStateFlow(PopularUiState())
     val uiState: StateFlow<PopularUiState> = _uiState.asStateFlow()
 
-    private val categoryFeeds = mutableMapOf<Int, PagedFeedGridState<Int, VideoItem, VideoItem>>()
+    private val categoryFeeds = mutableMapOf<Int, CategoryFeed>()
     private val detailPrefetcher = HomeDetailPrefetcher(viewModelScope)
     private var initialLoadStarted = false
 
@@ -78,14 +85,16 @@ class PopularViewModel : ViewModel() {
             return
         }
 
-        val cachedVideos = feedForCategory(safeIndex).visibleSnapshot()
+        val target = feedForCategory(safeIndex)
+        val cachedVideos = target.grid.visibleSnapshot()
         _uiState.update {
             it.copy(
                 selectedCategoryIndex = safeIndex,
-                videos = cachedVideos.toList(),
+                videos = cachedVideos,
+                isLoading = target.loadPending,
                 isError = false,
                 errorMsg = null,
-                hasMore = !feedForCategory(safeIndex).snapshot().endReached
+                hasMore = !target.grid.snapshot().endReached
             )
         }
         if (cachedVideos.isEmpty()) {
@@ -122,11 +131,11 @@ class PopularViewModel : ViewModel() {
 
     private fun loadCategory(index: Int, refresh: Boolean) {
         val category = defaultPopularCategories.getOrNull(index) ?: return
-        val feed = feedForCategory(index)
+        val categoryFeed = feedForCategory(index)
+        val feed = categoryFeed.grid
         val snapshot = feed.snapshot()
-        if (!refresh) {
-            if (snapshot.isLoading || snapshot.endReached) return
-        }
+        if (categoryFeed.loadPending || (!refresh && snapshot.endReached)) return
+        categoryFeed.loadPending = true
 
         val expectedGeneration = if (refresh) snapshot.generation + 1 else snapshot.generation
         val page = if (refresh) 1 else snapshot.nextKey
@@ -163,17 +172,12 @@ class PopularViewModel : ViewModel() {
                             endReached = incomingVideos.isEmpty()
                         )
                     }
-                val loadResult = if (refresh) {
-                    feed.refresh(
-                        fetch = fetchPage,
-                        reduce = { _, page -> page }
-                    )
-                } else {
-                    feed.loadNextPage(
-                        isRefresh = false,
-                        fetch = fetchPage,
-                        reduce = { _, page -> page }
-                    )
+                val loadResult = categoryFeed.operations.withLock {
+                    if (refresh) {
+                        feed.refresh(fetch = fetchPage, reduce = { _, page -> page })
+                    } else {
+                        feed.loadNextPage(isRefresh = false, fetch = fetchPage, reduce = { _, page -> page })
+                    }
                 }
 
                 loadResult.appliedOrNull() ?: return@launch
@@ -207,12 +211,14 @@ class PopularViewModel : ViewModel() {
                         state
                     }
                 }
+            } finally {
+                categoryFeed.loadPending = false
             }
         }
     }
 
-    private fun feedForCategory(index: Int): PagedFeedGridState<Int, VideoItem, VideoItem> {
-        return categoryFeeds.getOrPut(index) { PagedFeedGridState(initialKey = 1) }
+    private fun feedForCategory(index: Int): CategoryFeed {
+        return categoryFeeds.getOrPut(index) { CategoryFeed() }
     }
 
     private fun observeFeedPluginUpdates() {
@@ -220,18 +226,20 @@ class PopularViewModel : ViewModel() {
             PluginManager.feedPluginUpdateToken.collectLatest { token ->
                 if (token <= 0L) return@collectLatest
                 val selectedIndex = _uiState.value.selectedCategoryIndex
-                if (categoryFeeds.isEmpty()) return@collectLatest
-                categoryFeeds.forEach { (index, feed) ->
-                    val filteredVideos = applyFeedFiltersOffMain(
-                        feed.sourceSnapshot(),
-                        recordStats = false,
-                        feedKind = feedKindForCategory(index)
-                    )
-                    feed.replaceVisible(filteredVideos)
-                }
-                val filteredSelectedVideos = feedForCategory(selectedIndex).visibleSnapshot()
-                _uiState.update { state ->
-                    state.copy(videos = filteredSelectedVideos)
+                val feeds = categoryFeeds.toList().sortedBy { (index, _) -> index != selectedIndex }
+                feeds.forEach { (index, categoryFeed) ->
+                    categoryFeed.operations.withLock {
+                        val grid = categoryFeed.grid
+                        val filtered = applyFeedFiltersOffMain(
+                            grid.sourceSnapshot(),
+                            recordStats = false,
+                            feedKind = feedKindForCategory(index)
+                        )
+                        val visible = grid.replaceVisible(filtered)
+                        _uiState.update { state ->
+                            if (state.selectedCategoryIndex == index) state.copy(videos = visible) else state
+                        }
+                    }
                 }
             }
         }
@@ -242,16 +250,7 @@ class PopularViewModel : ViewModel() {
         recordStats: Boolean,
         feedKind: FeedKind
     ): List<VideoItem> = withContext(Dispatchers.Default) {
-        applyFeedFilters(videos, recordStats = recordStats, feedKind = feedKind)
-    }
-
-    private fun applyFeedFilters(
-        videos: List<VideoItem>,
-        recordStats: Boolean,
-        feedKind: FeedKind
-    ): List<VideoItem> {
-        val jsonFiltered = JsonPluginManager.filterVideos(videos, recordStats = recordStats)
-        return PluginManager.filterFeedItems(jsonFiltered, feedKind)
+        filterHomeFeedVideos(videos, feedKind, recordStats)
     }
 
     private fun feedKindForCategory(index: Int): FeedKind =

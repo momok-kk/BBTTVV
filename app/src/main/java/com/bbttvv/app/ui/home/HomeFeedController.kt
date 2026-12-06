@@ -2,9 +2,7 @@
 
 import com.bbttvv.app.core.paging.PagedFeedGridState
 import com.bbttvv.app.core.paging.appliedOrNull
-import com.bbttvv.app.core.plugin.PluginManager
 import com.bbttvv.app.core.plugin.FeedKind
-import com.bbttvv.app.core.plugin.json.JsonPluginManager
 import com.bbttvv.app.core.util.Logger
 import com.bbttvv.app.data.model.response.VideoItem
 import com.bbttvv.app.data.repository.HomeFeedRepository
@@ -179,13 +177,9 @@ internal class HomeFeedController(
         applyFeedFilters(videos, recordStats = recordStats)
     }
 
-    private fun applyFeedFilters(videos: List<VideoItem>, recordStats: Boolean): List<VideoItem> {
+    private suspend fun applyFeedFilters(videos: List<VideoItem>, recordStats: Boolean): List<VideoItem> {
         filterOverride?.let { return it(videos) }
-        val jsonFiltered = JsonPluginManager.filterVideos(videos, recordStats = recordStats)
-        val pluginFiltered = PluginManager.filterFeedItems(
-            jsonFiltered,
-            feedKind = FeedKind.HOME_RECOMMEND
-        )
+        val pluginFiltered = filterHomeFeedVideos(videos, FeedKind.HOME_RECOMMEND, recordStats)
         return if (dismissStore.hasDismissed()) {
             pluginFiltered.filterNot(dismissStore::isDismissed)
         } else {

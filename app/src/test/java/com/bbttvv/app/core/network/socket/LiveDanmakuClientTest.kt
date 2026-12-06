@@ -58,12 +58,15 @@ class LiveDanmakuClientTest {
         val socket = fixture.connect()
         socket.open()
         socket.authenticate()
-        repeat(3) {
+        repeat(3) { index ->
             assertEquals(DanmakuProtocol.OP_HEARTBEAT, socket.sentOperation())
-            val processed = async(start = CoroutineStart.UNDISPATCHED) { fixture.client.messageFlow.first() }
-            // Wait for the following packet to ensure the asynchronous decoder handled the reply.
+            val marker = byteArrayOf(index.toByte())
+            val processed = async(start = CoroutineStart.UNDISPATCHED) {
+                fixture.client.messageFlow.first { it.body.contentEquals(marker) }
+            }
+            // The unique marker cannot be satisfied by a packet from a previous iteration.
             socket.receive(packet(DanmakuProtocol.OP_HEARTBEAT_REPLY, ByteArray(4)) +
-                packet(DanmakuProtocol.OP_MESSAGE, byteArrayOf(1)))
+                packet(DanmakuProtocol.OP_MESSAGE, marker))
             processed.await()
             fixture.advanceDelay(30_000)
             assertTrue(fixture.client.isConnected)
@@ -99,7 +102,7 @@ class LiveDanmakuClientTest {
         )
         val socket = fixture.connect()
         socket.open()
-        fixture.advanceDelay(15_000)
+        fixture.advanceDelay(6_000)
         assertTrue(socket.cancelled)
         fixture.advanceDelay(1_000)
         assertEquals("refreshed.example", fixture.sockets.receive().request().url.host)

@@ -26,11 +26,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -64,6 +66,7 @@ import com.bbttvv.app.ui.components.TvConfirmDialog
 import com.bbttvv.app.ui.components.TvDialog
 import com.bbttvv.app.ui.components.TvDialogActionButton
 import com.bbttvv.app.ui.components.TvTextInput
+import com.bbttvv.app.ui.focus.RegisterTvFocusReturnTarget
 import com.bbttvv.app.ui.home.HomeFocusCoordinator
 import com.bbttvv.app.ui.player.nextTvOption
 import kotlinx.coroutines.launch
@@ -158,8 +161,9 @@ internal fun ProfilePluginCenterPanel(
         }
     }
 
-    LaunchedEffect(targetFirstKey, isFocusedInRightPanel) {
-        if (!isFocusedInRightPanel) {
+    LaunchedEffect(targetFirstKey, isFocusedInRightPanel, expandedPluginId) {
+        // An expanded plugin can temporarily lose focus to its settings dialog.
+        if (!isFocusedInRightPanel && expandedPluginId != targetFirstKey) {
             val targetIndex = getIndexForPluginKey(targetFirstKey)
             if (targetIndex >= 0) {
                 runCatching {
@@ -210,6 +214,7 @@ internal fun ProfilePluginCenterPanel(
                         append(resolvePluginCapabilitySummary(pluginInfo.plugin.capabilityManifest?.capabilities.orEmpty()))
                     },
                     onClick = {
+                        lastFocusedKey = pluginInfo.plugin.id
                         expandedPluginId = if (expandedPluginId == pluginInfo.plugin.id) {
                             null
                         } else {
@@ -501,7 +506,7 @@ private fun SponsorBlockPluginPanel(
 }
 
 @Composable
-private fun AdFilterPluginPanel(
+internal fun AdFilterPluginPanel(
     plugin: com.bbttvv.app.feature.plugin.AdFilterPlugin,
     enabled: Boolean,
     onToggleEnabled: () -> Unit
@@ -509,6 +514,7 @@ private fun AdFilterPluginPanel(
     val scope = rememberCoroutineScope()
     val config by plugin.configState.collectAsStateWithLifecycle(initialValue = com.bbttvv.app.feature.plugin.AdFilterConfig())
     val blockedUps by plugin.blockedUps.collectAsStateWithLifecycle(initialValue = emptyList())
+    val recentMatches by plugin.recentMatches.collectAsStateWithLifecycle()
     var showAddNameDialog by remember { mutableStateOf(false) }
     var inputName by remember { mutableStateOf("") }
     var showAddMidDialog by remember { mutableStateOf(false) }
@@ -517,6 +523,14 @@ private fun AdFilterPluginPanel(
     var inputKeyword by remember { mutableStateOf("") }
     var showMinViewCountDialog by remember { mutableStateOf(false) }
     var inputMinViewCount by remember { mutableStateOf("") }
+    var tagEditorValue by remember { mutableStateOf<String?>(null) }
+    var showRecentMatches by remember { mutableStateOf(false) }
+    val tagRulesFocus = remember { FocusRequester() }
+    val recentMatchesFocus = remember { FocusRequester() }
+    val tagRulesFocusKey = "${plugin.id}:tag_rules"
+    val recentMatchesFocusKey = "${plugin.id}:recent_matches"
+    RegisterTvFocusReturnTarget(tagRulesFocusKey, tagRulesFocus)
+    RegisterTvFocusReturnTarget(recentMatchesFocusKey, recentMatchesFocus)
     val blockedUpMidSet = remember(blockedUps) { blockedUps.map { it.mid }.toSet() }
     val manualBlockedMids = remember(config.blockedUpMids, blockedUpMidSet) {
         config.blockedUpMids.filterNot { it in blockedUpMidSet }
@@ -525,10 +539,28 @@ private fun AdFilterPluginPanel(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         PluginCenterRowCard(
             title = "启用广告过滤",
-            subtitle = "首页推荐、热门分区会先经过去广告增强再展示。",
+            subtitle = "过滤首页推荐、热门和分区中的视频。",
             value = if (enabled) "点击关闭" else "点击切换",
             isSubItem = true,
             onClick = onToggleEnabled
+        )
+        PluginCenterRowCard(
+            title = "视频标签屏蔽词",
+            subtitle = "填写后按视频标签过滤首页推荐和热门。",
+            value = if (config.blockedTagKeywords.isEmpty()) "未配置" else "${config.blockedTagKeywords.size} 条",
+            modifier = Modifier.focusRequester(tagRulesFocus).testTag(tagRulesFocusKey),
+            isSubItem = true,
+            onClick = { tagEditorValue = config.blockedTagKeywords.joinToString("\n") },
+            onDpadDown = { recentMatchesFocus.requestFocus() },
+        )
+        PluginCenterRowCard(
+            title = "最近过滤记录",
+            subtitle = "查看本次启动后隐藏的视频和命中的规则。",
+            value = "查看",
+            modifier = Modifier.focusRequester(recentMatchesFocus).testTag(recentMatchesFocusKey),
+            isSubItem = true,
+            onClick = { showRecentMatches = true },
+            onDpadUp = { tagRulesFocus.requestFocus() },
         )
         PluginCenterRowCard(
             title = "过滤营销推广",
@@ -750,6 +782,60 @@ private fun AdFilterPluginPanel(
         )
     }
 
+    tagEditorValue?.let { value ->
+        TvDialog(
+            title = "视频标签屏蔽词",
+            onDismissRequest = { tagEditorValue = null },
+            returnFocusKey = tagRulesFocusKey,
+            content = {
+                TvTextInput(
+                    value = value,
+                    onValueChange = { tagEditorValue = it },
+                    label = "每行一条，留空可清除规则",
+                    singleLine = false,
+                    minLines = 4,
+                )
+            },
+            actions = {
+                TvDialogActionButton(text = "取消", onClick = { tagEditorValue = null })
+                TvDialogActionButton(text = "保存", onClick = {
+                    plugin.setBlockedTagKeywords(value)
+                    tagEditorValue = null
+                })
+            },
+        )
+    }
+
+    if (showRecentMatches) {
+        TvDialog(
+            title = "最近过滤记录",
+            onDismissRequest = { showRecentMatches = false },
+            returnFocusKey = recentMatchesFocusKey,
+            content = {
+                if (recentMatches.isEmpty()) {
+                    Text("本次启动后暂无过滤记录。")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        recentMatches.forEach { record ->
+                            Column {
+                                Text(record.title.ifBlank { "未命名视频" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${record.match.rule} · ${record.match.term}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            actions = {
+                TvDialogActionButton(text = "关闭", onClick = { showRecentMatches = false })
+            },
+        )
+    }
+
     if (showMinViewCountDialog) {
         TvDialog(
             title = "设置低播放量阈值",
@@ -821,7 +907,7 @@ private fun PiliNaraFeedFilterPluginPanel(
         )
         PluginCenterRowCard(
             title = "最低播放量",
-            subtitle = "播放量低于此值的视频会隐藏。0 表示不限制。",
+            subtitle = "0 表示不限制。番剧和图文跳过时长、播放量和点赞率判断。",
             value = "${config.minPlayCount}",
             isSubItem = true,
             onClick = { openEditor("play_count", config.minPlayCount.toString()) }
@@ -850,7 +936,7 @@ private fun PiliNaraFeedFilterPluginPanel(
         PluginCenterRowCard(
             title = "标题关键词 / 正则",
             subtitle = config.titleKeywords.lineSequence().count { it.isNotBlank() }
-                .let { if (it == 0) "每行一条；支持正则。" else "已配置 $it 条规则；点击编辑。" },
+                .let { if (it == 0) "每行一条，格式有误的正则会跳过。" else "已输入 $it 行，点击编辑。" },
             value = "编辑",
             isSubItem = true,
             onClick = { openEditor("title_keywords", config.titleKeywords) }
@@ -873,7 +959,7 @@ private fun PiliNaraFeedFilterPluginPanel(
         )
         PluginCenterRowCard(
             title = "白名单 UP MID",
-            subtitle = "每行一个 MID；白名单优先于所有过滤条件。",
+            subtitle = "每行一个 MID，豁免本插件的规则。",
             value = "${config.whitelistMids.size} 个",
             isSubItem = true,
             onClick = {

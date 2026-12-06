@@ -34,8 +34,8 @@ class PiliNaraFeedFilterPluginTest {
         config = config,
         item = item,
         feedKind = kind,
-        titleRegex = PiliNaraFeedFilterPlugin.compileKeywords(config.titleKeywords),
-        zoneRegex = PiliNaraFeedFilterPlugin.compileKeywords(config.zoneKeywords),
+        titlePatterns = PiliNaraFeedFilterPlugin.compileKeywords(config.titleKeywords),
+        zonePatterns = PiliNaraFeedFilterPlugin.compileKeywords(config.zoneKeywords),
     )
 
     @Test
@@ -67,6 +67,34 @@ class PiliNaraFeedFilterPluginTest {
         assertFalse(shows(PiliNaraFeedFilterConfig(titleKeywords = "广告\n震惊"), video(title = "震惊！必看")))
         assertFalse(shows(PiliNaraFeedFilterConfig(zoneKeywords = "游戏"), video(tname = "游戏")))
         assertFalse(shows(PiliNaraFeedFilterConfig(blockedMids = setOf(1001L))))
+    }
+
+    @Test
+    fun invalid_pattern_does_not_disable_other_title_or_zone_rules() {
+        val config = PiliNaraFeedFilterConfig(
+            titleKeywords = "(\n^promo\\d+$",
+            zoneKeywords = "[\n^游戏$",
+        )
+        assertFalse(shows(config, video(title = "PROMO42")))
+        assertFalse(shows(config, video(tname = "游戏")))
+        assertTrue(shows(config, video(title = "普通视频", tname = "音乐")))
+    }
+
+    @Test
+    fun bangumi_and_pictures_skip_video_statistics_and_still_match_title_rules() {
+        val config = PiliNaraFeedFilterConfig(
+            minDurationSeconds = 60,
+            minPlayCount = 1_000,
+            minLikeRatioPercent = 15,
+            titleKeywords = "屏蔽",
+        )
+        val withoutStatistics = video(duration = 1, view = 0, like = 0)
+        assertFalse(shows(config, withoutStatistics))
+        for (type in listOf("bangumi", "picture")) {
+            val nonVideo = withoutStatistics.copy(contentType = type)
+            assertTrue(shows(config, nonVideo))
+            assertFalse(shows(config, nonVideo.copy(title = "应屏蔽内容")))
+        }
     }
 
     @Test

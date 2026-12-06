@@ -2,6 +2,7 @@ package com.bbttvv.app.ui.home
 
 import com.bbttvv.app.core.plugin.RecommendationStrategy
 import com.bbttvv.app.data.model.response.VideoItem
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.pow
 
@@ -32,11 +33,13 @@ private data class CandidateFeatures(
     val topicAffinity: Double,
     val interest: Double,
     val modeFit: Double,
+    val durationComfort: Double?,
     val freshness: Double,
     val quality: Double,
     val exploration: Double,
     val partialWatchPenalty: Double,
-    val topicKeys: Set<String>
+    val topicKeys: Set<String>,
+    val titleBigrams: Set<String>
 )
 
 private data class ScoredCandidate(
@@ -133,21 +136,29 @@ internal fun buildTodayWatchPlan(
         .toList()
 
     val qualityByBvid = buildCandidateQualityScores(eligibleCandidates)
+    val preferredDuration = estimatePreferredDurationMinutes(cleanedHistory)
     val weights = strategy.weights()
     val scoredCandidates = eligibleCandidates.mapIndexed { index, video ->
         val topics = resolveTodayWatchTopicKeys(video)
         val creatorScore = creatorAffinity[video.owner.mid] ?: 0.0
         val topicScore = topics.maxOfOrNull { topicAffinity[it] ?: 0.0 } ?: 0.0
+        val baseModeFit = modeFitScore(video, mode, eyeCareNightActive)
+        val durationComfort = preferredDuration?.takeIf { video.duration > 0 }?.let { preferred ->
+            val logDistance = ln((video.duration / 60.0).coerceAtLeast(0.5) / preferred)
+            exp(-0.5 * (logDistance / 0.85).pow(2.0))
+        }
         val features = CandidateFeatures(
             creatorAffinity = creatorScore,
             topicAffinity = topicScore,
             interest = (creatorScore * 0.65 + topicScore * 0.35).coerceIn(0.0, 1.0),
-            modeFit = modeFitScore(video, mode, eyeCareNightActive),
+            modeFit = durationComfort?.let { baseModeFit * 0.84 + it * 0.16 } ?: baseModeFit,
+            durationComfort = durationComfort,
             freshness = continuousFreshnessScore(video.pubdate, nowEpochSec),
             quality = qualityByBvid[video.bvid] ?: 0.5,
             exploration = explorationScore(creatorScore, topicScore, topics),
             partialWatchPenalty = ((completionByBvid[video.bvid] ?: 0.0) * 0.4).coerceIn(0.0, 0.4),
-            topicKeys = topics
+            topicKeys = topics,
+            titleBigrams = titleBigrams(video.title)
         )
         val score = (
             features.interest * weights.interest +
@@ -194,6 +205,21 @@ private fun RecommendationStrategy.weights(): StrategyWeights = when (this) {
 private fun <K> normalizePositiveScores(scores: Map<K, Double>): Map<K, Double> {
     val max = scores.values.maxOrNull()?.takeIf { it > 0.0 } ?: return emptyMap()
     return scores.mapValues { (_, value) -> (value / max).coerceIn(0.0, 1.0) }
+}
+
+private fun estimatePreferredDurationMinutes(history: List<VideoItem>): Double? {
+    val completedDurations = history.asSequence().distinctBy { it.bvid }.mapNotNull { video ->
+        val completion = estimateCompletionRatio(video)
+        if (video.duration in 60..7200 && completion >= 0.6) {
+            video.duration / 60.0 to completion
+        } else {
+            null
+        }
+    }.toList()
+    if (completedDurations.size < 3) return null
+    val totalWeight = completedDurations.sumOf { (_, completion) -> completion }
+    val weightedLogDuration = completedDurations.sumOf { (minutes, completion) -> ln(minutes) * completion }
+    return exp(weightedLogDuration / totalWeight).coerceIn(2.0, 60.0)
 }
 
 private fun buildCandidateQualityScores(candidates: List<VideoItem>): Map<String, Double> {
@@ -266,10 +292,23 @@ private fun buildDiverseQueue(
 private fun maximumSimilarity(candidate: ScoredCandidate, selected: List<ScoredCandidate>): Double {
     return selected.maxOfOrNull { existing ->
         val sameCreator = candidate.video.owner.mid > 0L && candidate.video.owner.mid == existing.video.owner.mid
-        val topicOverlap = candidate.features.topicKeys.intersect(existing.features.topicKeys).isNotEmpty()
-        (if (sameCreator) 0.6 else 0.0) + (if (topicOverlap) 0.4 else 0.0)
+        val topicOverlap = candidate.features.topicKeys.any { it in existing.features.topicKeys }
+        val title = candidate.features.titleBigrams
+        val otherTitle = existing.features.titleBigrams
+        val commonBigrams = title.count { it in otherTitle }
+        val titleOverlap = if (commonBigrams == 0) 0.0 else {
+            commonBigrams.toDouble() / (title.size + otherTitle.size - commonBigrams)
+        }
+        ((if (sameCreator) 0.55 else 0.0) +
+            (if (topicOverlap) 0.30 else 0.0) + titleOverlap * 0.35).coerceAtMost(1.0)
     } ?: 0.0
 }
+
+private fun titleBigrams(title: String): Set<String> = title.lowercase().asSequence()
+    .filter(Char::isLetterOrDigit)
+    .take(33)
+    .zipWithNext { first, second -> "$first$second" }
+    .toSet()
 
 private fun buildRecommendationExplanation(
     video: VideoItem,
@@ -283,6 +322,7 @@ private fun buildRecommendationExplanation(
     if (eyeCareNightActive && nightFriendlyScore(video) >= 0.7) reasons += "夜间友好"
     if (features.creatorAffinity >= 0.45) reasons += "常看UP"
     if (features.topicAffinity >= 0.45) reasons += "常看分区"
+    if ((features.durationComfort ?: 0.0) >= 0.82) reasons += "时长合拍"
     if (features.exploration >= 0.8) reasons += "新UP探索"
     if (features.quality >= 0.75) reasons += "优质内容"
     return reasons.distinct().take(3).ifEmpty {

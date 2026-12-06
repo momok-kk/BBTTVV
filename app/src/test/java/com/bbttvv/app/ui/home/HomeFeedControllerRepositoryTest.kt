@@ -127,6 +127,24 @@ class HomeFeedControllerRepositoryTest {
         assertEquals(listOf("BV1", "BV2"), controller.visibleSnapshot().map { it.bvid })
     }
 
+    @Test
+    fun `rule changes restore previously hidden items without reloading or changing surviving keys`() = runBlocking {
+        val repository = FakeHomeFeedRepository(mapOf(0 to Result.success(listOf(video("BV1"), video("BV2")))))
+        var hideFirst = true
+        val controller = HomeFeedController(
+            RecommendDismissStore(), repository,
+            filterOverride = { items -> if (hideFirst) items.filterNot { it.bvid == "BV1" } else items },
+        )
+        val filtered = controller.loadMore() as HomeFeedLoadResult.Success
+
+        hideFirst = false
+        val restored = controller.reapplyPluginFilters()
+
+        assertEquals(listOf("BV1", "BV2"), restored.videos.map { it.bvid })
+        assertEquals(filtered.recommendVideoItems.single().key, restored.recommendVideoItems.last().key)
+        assertEquals(listOf(0), repository.requestedPages)
+    }
+
     private class FakeHomeFeedRepository(
         private val pages: Map<Int, Result<List<VideoItem>>>
     ) : HomeFeedRepository {

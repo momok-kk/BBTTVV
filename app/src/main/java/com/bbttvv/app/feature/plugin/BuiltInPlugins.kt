@@ -1,11 +1,14 @@
 package com.bbttvv.app.feature.plugin
 
 import com.bbttvv.app.core.database.entity.BlockedUp
+import com.bbttvv.app.core.network.NetworkModule
 import com.bbttvv.app.core.plugin.DanmakuItem
 import com.bbttvv.app.core.plugin.DanmakuPlugin
 import com.bbttvv.app.core.plugin.DanmakuStyle
 import com.bbttvv.app.core.plugin.FeedPlugin
 import com.bbttvv.app.core.plugin.Plugin
+import com.bbttvv.app.core.plugin.PluginCapability
+import com.bbttvv.app.core.plugin.PluginCapabilityManifest
 import com.bbttvv.app.core.plugin.PluginInfo
 import com.bbttvv.app.core.plugin.PluginManager
 import com.bbttvv.app.core.plugin.PluginStore
@@ -16,14 +19,18 @@ import com.bbttvv.app.data.model.response.SponsorCategory
 import com.bbttvv.app.data.model.response.VideoItem
 import com.bbttvv.app.data.model.response.resolveSponsorBlockMarkerMode
 import com.bbttvv.app.data.repository.BlockedUpRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
@@ -229,15 +236,24 @@ data class AdFilterConfig(
     val minViewCount: Int = 1000,
     val blockedUpNames: List<String> = emptyList(),
     val blockedUpMids: List<Long> = emptyList(),
-    val blockedKeywords: List<String> = emptyList()
+    val blockedKeywords: List<String> = emptyList(),
+    val blockedTagKeywords: List<String> = emptyList(),
 )
 
 class AdFilterPlugin : FeedPlugin {
     override val id: String = AD_FILTER_PLUGIN_ID
     override val name: String = "去广告增强"
-    override val description: String = "过滤营销推广、夸张标题和已拉黑的 UP 主。"
-    override val version: String = "1.0.0"
+    override val description: String = "过滤营销推广、夸张标题、已拉黑的 UP 主和指定的视频标签。"
+    override val version: String = "1.1.0"
     override val author: String = "BBTTVV"
+    override val capabilityManifest = PluginCapabilityManifest(
+        pluginId = id,
+        displayName = name,
+        version = version,
+        apiVersion = 1,
+        entryClassName = "com.bbttvv.app.feature.plugin.AdFilterPlugin",
+        capabilities = setOf(PluginCapability.NETWORK, PluginCapability.PLUGIN_STORAGE),
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val blockedUpRepository by lazy { BlockedUpRepository(PluginManager.getContext()) }
@@ -247,124 +263,116 @@ class AdFilterPlugin : FeedPlugin {
 
     private val _blockedUps = MutableStateFlow<List<BlockedUp>>(emptyList())
     val blockedUps: StateFlow<List<BlockedUp>> = _blockedUps.asStateFlow()
+    private val _recentMatches = MutableStateFlow<List<AdFilterRecord>>(emptyList())
+    internal val recentMatches = _recentMatches.asStateFlow()
 
-    @Volatile
-    private var blockedMidSet: Set<Long> = emptySet()
+    @Volatile private var blockedMidSet: Set<Long> = emptySet()
     private var blockedObserverJob: Job? = null
 
-    private val adKeywords = listOf(
-        "商业合作", "恰饭", "推广", "广告", "赞助", "植入",
-        "品牌合作", "合作推广", "本期合作", "本视频由",
-        "官方活动", "官方推荐", "种草", "优惠券", "领券"
-    )
-    private val clickbaitKeywords = listOf(
-        "震惊", "太离谱", "绝了", "一定要看", "必看", "看哭了",
-        "99%的人不知道", "你一定不知道", "曝光", "揭秘", "封神"
-    )
+    private val tagFilter = VideoTagFilter(loadTags = { bvid ->
+        val response = NetworkModule.guestApi.getVideoTags(bvid)
+        check(response.code == 0) { "Archive tag request failed" }
+        response.data.orEmpty().map { it.tag_name }
+    })
+    private val changes = Channel<(AdFilterConfig) -> AdFilterConfig>(Channel.UNLIMITED)
+    private val initialConfig = scope.async { loadConfigFromStore() }
 
     init {
         scope.launch {
-            loadConfigFromStore()
+            initialConfig.await()
+            for (transform in changes) {
+                val current = _configState.value
+                val next = transform(current)
+                if (next == current) continue
+                _configState.value = next
+                PluginManager.notifyFeedPluginsUpdated()
+                try {
+                    PluginStore.setConfigJson(PluginManager.getContext(), id, pluginJson.encodeToString(next))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Logger.e("AdFilterPlugin", "Failed to persist config", error)
+                }
+            }
         }
     }
 
     override suspend fun onEnable() {
-        loadConfigFromStore()
+        initialConfig.await()
         startBlockedObserver()
-        PluginManager.notifyFeedPluginsUpdated()
         Logger.d("AdFilterPlugin", "Ad filter plugin enabled")
     }
 
     override suspend fun onDisable() {
         stopBlockedObserver()
-        PluginManager.notifyFeedPluginsUpdated()
         Logger.d("AdFilterPlugin", "Ad filter plugin disabled")
     }
 
     override fun shouldShowItem(item: VideoItem): Boolean {
-        val config = _configState.value
-        if (item.owner.mid in blockedMidSet || item.owner.mid in config.blockedUpMids) return false
-        if (config.blockedUpNames.any { blockedName ->
-                val normalizedBlocked = blockedName.trim()
-                normalizedBlocked.isNotEmpty() && matchesBlockedName(item.owner.name, normalizedBlocked)
-            }
-        ) {
-            return false
+        val match = findAdFilterMatch(item, _configState.value, blockedMidSet) ?: return true
+        recordMatch(item, match)
+        return false
+    }
+
+    internal suspend fun filterVideoTags(items: List<VideoItem>): List<VideoItem> {
+        val configuredWords = _configState.value.blockedTagKeywords
+        val words = configuredWords.map(String::trim).filter(String::isNotEmpty).distinct()
+        val matches = tagFilter.findMatches(items, words)
+        if (matches.isEmpty() || configuredWords != _configState.value.blockedTagKeywords) return items
+        return items.filterNot { item ->
+            val term = matches[item.bvid] ?: return@filterNot false
+            recordMatch(item, AdFilterMatch("视频标签", term))
+            true
         }
+    }
 
-        val title = item.title.trim()
-        if (config.blockedKeywords.any { keyword ->
-                val normalizedKeyword = keyword.trim()
-                normalizedKeyword.isNotEmpty() && title.contains(normalizedKeyword, ignoreCase = true)
-            }
-        ) {
-            return false
+    private fun recordMatch(item: VideoItem, match: AdFilterMatch) {
+        val key = item.bvid.ifBlank { "${item.owner.mid}:${item.title}" }
+        val record = AdFilterRecord(key, item.title, match)
+        _recentMatches.update { previous ->
+            if (previous.any { it == record }) previous
+            else (listOf(record) + previous.filterNot { it.videoKey == key }).take(5)
         }
-        if (config.filterSponsored && adKeywords.any { keyword -> title.contains(keyword, ignoreCase = true) }) {
-            return false
-        }
-        if (config.filterClickbait && clickbaitKeywords.any { keyword -> title.contains(keyword, ignoreCase = true) }) {
-            return false
-        }
-        if (config.filterLowQuality && item.stat.view in 1 until config.minViewCount) {
-            return false
-        }
-        return true
     }
 
-    fun setFilterSponsored(enabled: Boolean) {
-        persistConfig(_configState.value.copy(filterSponsored = enabled))
+    fun setFilterSponsored(enabled: Boolean) = updateConfig { it.copy(filterSponsored = enabled) }
+
+    fun setFilterClickbait(enabled: Boolean) = updateConfig { it.copy(filterClickbait = enabled) }
+
+    fun setFilterLowQuality(enabled: Boolean) = updateConfig { it.copy(filterLowQuality = enabled) }
+
+    fun setMinViewCount(minViewCount: Int) = updateConfig { it.copy(minViewCount = minViewCount.coerceAtLeast(1)) }
+
+    fun addBlockedUpName(name: String) = updateConfig {
+        it.copy(blockedUpNames = addRule(it.blockedUpNames, name))
     }
 
-    fun setFilterClickbait(enabled: Boolean) {
-        persistConfig(_configState.value.copy(filterClickbait = enabled))
+    fun removeBlockedUpName(name: String) = updateConfig { config ->
+        config.copy(blockedUpNames = config.blockedUpNames.filterNot { it.equals(name, ignoreCase = true) })
     }
 
-    fun setFilterLowQuality(enabled: Boolean) {
-        persistConfig(_configState.value.copy(filterLowQuality = enabled))
+    fun addBlockedUpMid(mid: Long) = updateConfig {
+        if (mid <= 0L || mid in it.blockedUpMids) it else it.copy(blockedUpMids = it.blockedUpMids + mid)
     }
 
-    fun setMinViewCount(minViewCount: Int) {
-        persistConfig(_configState.value.copy(minViewCount = minViewCount.coerceAtLeast(1)))
+    fun removeBlockedUpMid(mid: Long) = updateConfig { it.copy(blockedUpMids = it.blockedUpMids - mid) }
+
+    fun addBlockedKeyword(keyword: String) = updateConfig {
+        it.copy(blockedKeywords = addRule(it.blockedKeywords, keyword))
     }
 
-    fun addBlockedUpName(name: String) {
-        val normalized = name.trim()
-        if (normalized.isEmpty()) return
-        if (_configState.value.blockedUpNames.any { it.equals(normalized, ignoreCase = true) }) return
-        persistConfig(_configState.value.copy(blockedUpNames = _configState.value.blockedUpNames + normalized))
+    fun removeBlockedKeyword(keyword: String) = updateConfig { config ->
+        config.copy(blockedKeywords = config.blockedKeywords.filterNot { it.equals(keyword, ignoreCase = true) })
     }
 
-    fun removeBlockedUpName(name: String) {
-        persistConfig(
-            _configState.value.copy(
-                blockedUpNames = _configState.value.blockedUpNames.filterNot { it.equals(name, ignoreCase = true) }
-            )
-        )
+    fun setBlockedTagKeywords(value: String) = updateConfig { config ->
+        config.copy(blockedTagKeywords = value.lineSequence().map(String::trim)
+            .filter(String::isNotEmpty).distinctBy(String::lowercase).toList())
     }
 
-    fun addBlockedUpMid(mid: Long) {
-        if (mid <= 0L || _configState.value.blockedUpMids.contains(mid)) return
-        persistConfig(_configState.value.copy(blockedUpMids = _configState.value.blockedUpMids + mid))
-    }
-
-    fun removeBlockedUpMid(mid: Long) {
-        persistConfig(_configState.value.copy(blockedUpMids = _configState.value.blockedUpMids - mid))
-    }
-
-    fun addBlockedKeyword(keyword: String) {
-        val normalized = keyword.trim()
-        if (normalized.isEmpty()) return
-        if (_configState.value.blockedKeywords.any { it.equals(normalized, ignoreCase = true) }) return
-        persistConfig(_configState.value.copy(blockedKeywords = _configState.value.blockedKeywords + normalized))
-    }
-
-    fun removeBlockedKeyword(keyword: String) {
-        persistConfig(
-            _configState.value.copy(
-                blockedKeywords = _configState.value.blockedKeywords.filterNot { it.equals(keyword, ignoreCase = true) }
-            )
-        )
+    private fun addRule(rules: List<String>, value: String): List<String> {
+        val term = value.trim()
+        return if (term.isEmpty() || rules.any { it.equals(term, ignoreCase = true) }) rules else rules + term
     }
 
     suspend fun unblockUploader(mid: Long) {
@@ -388,39 +396,18 @@ class AdFilterPlugin : FeedPlugin {
     }
 
     private suspend fun loadConfigFromStore() {
-        val context = PluginManager.getContext()
-        val raw = PluginStore.getConfigJson(context, id)
-        val config = raw?.let {
-            runCatching { pluginJson.decodeFromString<AdFilterConfig>(it) }
-                .onFailure { error -> Logger.e("AdFilterPlugin", "Failed to decode config", error) }
-                .getOrNull()
-        } ?: AdFilterConfig()
-        _configState.value = config
-    }
-
-    private fun persistConfig(config: AdFilterConfig) {
-        _configState.value = config
-        scope.launch {
-            runCatching {
-                PluginStore.setConfigJson(
-                    context = PluginManager.getContext(),
-                    pluginId = id,
-                    configJson = pluginJson.encodeToString(config)
-                )
-            }.onFailure { error ->
-                Logger.e("AdFilterPlugin", "Failed to persist config", error)
-            }
-            PluginManager.notifyFeedPluginsUpdated()
+        try {
+            val raw = PluginStore.getConfigJson(PluginManager.getContext(), id) ?: return
+            _configState.value = pluginJson.decodeFromString<AdFilterConfig>(raw)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Logger.e("AdFilterPlugin", "Failed to read config", error)
         }
     }
 
-    private fun matchesBlockedName(ownerName: String, blockedName: String): Boolean {
-        val normalizedOwner = ownerName.trim().lowercase()
-        val normalizedBlocked = blockedName.trim().lowercase()
-        if (normalizedOwner.isEmpty() || normalizedBlocked.isEmpty()) return false
-        return normalizedOwner == normalizedBlocked ||
-            normalizedOwner.contains(normalizedBlocked) ||
-            normalizedBlocked.contains(normalizedOwner)
+    private fun updateConfig(transform: (AdFilterConfig) -> AdFilterConfig) {
+        changes.trySend(transform)
     }
 }
 

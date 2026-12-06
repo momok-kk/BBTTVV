@@ -93,7 +93,7 @@ private fun PlayerActionButton(
             .focusable()
             .clip(RoundedCornerShape(999.dp))
             .background(buttonBgColor)
-            .size(48.dp),
+            .size(43.2.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -101,7 +101,7 @@ private fun PlayerActionButton(
             imageVector = actionIcon(action),
             contentDescription = action.label,
             tint = iconColor,
-            modifier = Modifier.size(22.dp),
+            modifier = Modifier.size(19.8.dp),
         )
     }
 }

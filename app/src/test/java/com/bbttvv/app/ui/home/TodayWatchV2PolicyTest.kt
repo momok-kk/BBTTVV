@@ -10,6 +10,35 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 class TodayWatchV2PolicyTest {
+    @Test
+    fun `completed history favors similarly long videos when their existing scores tie`() {
+        val similar = VideoItem(bvid = "similar", title = "知识科普", duration = 1_800)
+        val shorter = similar.copy(bvid = "short", duration = 600)
+        val history = (1..3).map { index ->
+            VideoItem(bvid = "history$index", duration = 1_800, progress = 1_650)
+        }
+
+        val withHistory = buildTodayWatchPlan(history, listOf(shorter, similar), TodayWatchMode.LEARN, false, queueLimit = 1)
+        val withoutHistory = buildTodayWatchPlan(history.take(2), listOf(shorter, similar), TodayWatchMode.LEARN, false, queueLimit = 1)
+
+        assertEquals("similar", withHistory.videoQueue.single().bvid)
+        assertTrue(withHistory.explanationByBvid.getValue("similar").contains("时长合拍"))
+        assertEquals("short", withoutHistory.videoQueue.single().bvid)
+    }
+
+    @Test
+    fun `similar titles from different uploaders are spaced apart`() {
+        val first = VideoItem(bvid = "first", title = "客厅显示器安装指南", duration = 500, owner = Owner(mid = 1))
+        val similar = first.copy(bvid = "similar", title = "客厅显示器：安装指南", owner = Owner(mid = 2))
+        val other = first.copy(bvid = "other", title = "山间野餐记录", owner = Owner(mid = 3))
+
+        val plan = buildTodayWatchPlan(
+            emptyList(), listOf(first, similar, other), TodayWatchMode.RELAX, false, queueLimit = 2
+        )
+
+        assertEquals(listOf("first", "other"), plan.videoQueue.map { it.bvid })
+    }
+
 
     @Test
     fun `plan prefers creators user watched more`() {
