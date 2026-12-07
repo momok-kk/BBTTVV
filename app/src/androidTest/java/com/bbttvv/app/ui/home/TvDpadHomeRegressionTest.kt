@@ -75,6 +75,34 @@ class TvDpadHomeRegressionTest {
     }
 
     @Test
+    fun searchOrderSelectedBeforeSubmitCarriesIntoResults() = withHome {
+        val focusedSearchInput = By.clazz("android.widget.EditText").pkg(targetPackage).focused(true)
+        val latestOrderLabel = By.text("最新发布").pkg(targetPackage)
+
+        assertTrue("Search tab must be reachable", robot.focusTopTab("搜索"))
+        robot.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        robot.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertTrue(device.wait(Until.hasObject(focusedSearchInput), WaitLong))
+
+        robot.press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertTrue(device.wait(Until.hasObject(By.focused(true).hasChild(By.text("综合排序"))), WaitLong))
+        repeat(2) { robot.press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        assertTrue(device.wait(Until.hasObject(By.focused(true).hasChild(By.text("最新发布"))), WaitLong))
+        robot.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        device.waitForIdle()
+        assertTrue("Latest order should be selected before submitting", device.findObject(latestOrderLabel)?.parent?.isChecked == true)
+        assertFalse(device.hasObject(By.text("UP主")))
+
+        robot.press(KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue(device.wait(Until.hasObject(focusedSearchInput), WaitLong))
+        robot.press(KeyEvent.KEYCODE_DPAD_CENTER)
+        device.executeShellCommand("input text 4K")
+        robot.press(KeyEvent.KEYCODE_ENTER)
+        assertTrue(device.wait(Until.hasObject(By.text("UP主").pkg(targetPackage)), WaitLong))
+        assertTrue("Results should retain the selected order", device.findObject(latestOrderLabel)?.parent?.isChecked == true)
+    }
+
+    @Test
     fun backFromProfileTabSelectsAndFocusesRecommendTogether() = withHome {
         robot.ensureHomeTopBar()
         assertTrue("Recommend tab should be reachable", robot.focusTopTab("推荐"))

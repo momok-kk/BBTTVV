@@ -160,6 +160,8 @@ class PlayerViewModel : BasePlayerViewModel() {
     private var playerPollingJob: Job? = null
     private var isAppInBackground: Boolean = false
     private var isPlaybackSuspendedForBackground: Boolean = false
+    private val subtitleController = PlayerSubtitleController(viewModelScope)
+    internal val subtitleUiState = subtitleController.uiState
     private var settingsObservationJob: Job? = null
     private var sponsorPluginUiObservationJob: Job? = null
     private var playbackCdnFallbackJob: Job? = null
@@ -229,6 +231,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         videoShotController = videoShotController,
         progressHeatmapController = progressHeatmapController,
         resetDanmakuRequestState = {
+            subtitleController.setMedia("", 0L)
             audioFallbackJob?.cancel()
             audioFallbackPolicy.reset()
             maskMedia.value = null
@@ -262,6 +265,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         loadOnlineCount = ::loadOnlineCount,
         validateInteractiveBranch = interactiveVideoController::validate,
         onPlaybackLoaded = { request, result ->
+            subtitleController.setMedia(result.info.bvid, result.info.cid)
             val branch = request.interactiveBranch
             if (branch != null) {
                 interactiveVideoController.onBranchLoaded(branch, result.source.durationMs)
@@ -500,6 +504,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         val currentPlayer = exoPlayer
         if (player == null || currentPlayer === player) {
             currentPlayer?.removeListener(playerListener)
+            subtitleController.setMedia("", 0L)
             playbackCdnFallbackJob?.cancel()
             playbackCdnFallbackJob = null
             playbackCdnFallbackState = PlaybackCdnFallbackState.Inactive
@@ -861,6 +866,18 @@ class PlayerViewModel : BasePlayerViewModel() {
                 _events.emit(PlayerEvent.ExitPlayer(reason))
             }
         }
+    }
+
+    @MainThread
+    internal fun loadSubtitleTracks() {
+        ensureMainThread("loadSubtitleTracks")
+        subtitleController.loadTracks()
+    }
+
+    @MainThread
+    internal fun selectSubtitle(key: String) {
+        ensureMainThread("selectSubtitle")
+        subtitleController.select(key)
     }
 
     private fun switchPlaybackSource(

@@ -3,6 +3,8 @@ package com.bbttvv.app.data.model.response
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchModelsParsingTest {
@@ -13,6 +15,19 @@ class SearchModelsParsingTest {
         assertEquals(-412, failure.code)
         assertEquals("blocked", failure.message)
         assertEquals(0, json.decodeFromString<SearchResponse>("""{"data":null}""").code)
+    }
+
+    @Test
+    fun videoSearchDistinguishesVerificationFromEmptyResults() {
+        val verification = json.decodeFromString<SearchTypeResponse>(
+            """{"code":0,"data":{"v_voucher":"verification-required"}}"""
+        )
+        val emptyResults = json.decodeFromString<SearchTypeResponse>(
+            """{"code":0,"data":{"numResults":0,"result":[]}}"""
+        )
+
+        assertTrue(requireNotNull(verification.data).requiresVerification)
+        assertFalse(requireNotNull(emptyResults.data).requiresVerification)
     }
 
     @Test

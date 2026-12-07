@@ -24,6 +24,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Create
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.Email
@@ -112,6 +113,7 @@ private fun actionIcon(action: PlayerAction): ImageVector {
         PlayerAction.Speed -> Icons.Outlined.PlayArrow
         PlayerAction.Quality -> Icons.Outlined.Settings
         PlayerAction.Danmaku -> Icons.Outlined.Create
+        PlayerAction.Subtitles -> Icons.AutoMirrored.Outlined.List
         PlayerAction.SponsorNavigation -> Icons.Outlined.DateRange
         PlayerAction.Debug -> Icons.Outlined.Info
     }

@@ -22,6 +22,7 @@ internal enum class HomeFocusRegion {
     DynamicFollowUpdates,
     SearchInput,
     SearchCategory,
+    SearchOrder,
     ProfileSidebar,
     ProfileContent,
 }
@@ -185,6 +186,7 @@ private object HomeFocusRules {
             entryPriority = listOf(
                 HomeFocusRegion.SearchInput,
                 HomeFocusRegion.SearchCategory,
+                HomeFocusRegion.SearchOrder,
                 HomeFocusRegion.Grid,
             ),
         ),

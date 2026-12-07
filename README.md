@@ -60,3 +60,7 @@ BBTTVV 是面向 Android TV 的第三方客户端，基于 Compose 及原生安�
 
 
 本应用为第三方开源实现，仅用于个人学习、研究与技术交流，不得用于商业发行或盈利。项目中展示和访问的图片、视频、评论等业务数据版权归原权利方所有。使用、复制、分发或部署本项目所产生的任何账号、法律和合规风险由使用者自行承担。
+
+## 本地构建版本号
+
+正式 APK 的版本以仓库根目录的 `version.properties` 为准。需要升级版本时，先编辑该文件，或单独运行 `./gradlew :app:bumpReleaseVersion`，再运行 `tvBuild`。重复打包和执行 `tvReleaseVerification` 都使用文件中的版本。

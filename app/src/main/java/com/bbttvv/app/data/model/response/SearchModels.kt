@@ -86,8 +86,13 @@ data class SearchTypeData(
     val pagesize: Int = 20,
     val numResults: Int = 0,
     val numPages: Int = 0,
-    val result: List<SearchVideoItem>? = null  // 直接返回视频列表
-)
+    val result: List<SearchVideoItem>? = null,
+    @SerialName("v_voucher")
+    private val verificationVoucher: String? = null,
+) {
+    val requiresVerification: Boolean
+        get() = result == null && !verificationVoucher.isNullOrBlank()
+}
 
 @Serializable
 data class SearchVideoItem(

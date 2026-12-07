@@ -68,7 +68,8 @@ object SearchRepository {
                 return@withContext searchVideoFallback(keyword = keyword, page = page, order = order, duration = duration, tids = tids)
             }
             
-            val videoList = response.data?.result
+            val data = response.data
+            val videoList = data?.result
                 ?.map { it.toVideoItem() }
                 ?: emptyList()
             val isLoggedIn = resolveVideoPlaybackAuthState(
@@ -83,15 +84,18 @@ object SearchRepository {
                 )
                 return@withContext searchVideoFallback(keyword = keyword, page = page, order = order, duration = duration, tids = tids)
             }
+            if (data?.requiresVerification == true) {
+                return@withContext Result.failure(IllegalStateException("B 站要求验证搜索请求，请稍后重试"))
+            }
             val resolvedPage = resolveSearchLoadedPage(
                 requestedPage = page,
-                responsePage = response.data?.page ?: page
+                responsePage = data?.page ?: page
             )
             val pageInfo = SearchPageInfo(
                 currentPage = resolvedPage,
-                totalPages = response.data?.numPages ?: 1,
-                totalResults = response.data?.numResults ?: videoList.size,
-                hasMore = resolvedPage < (response.data?.numPages ?: 1)
+                totalPages = data?.numPages ?: 1,
+                totalResults = data?.numResults ?: videoList.size,
+                hasMore = resolvedPage < (data?.numPages ?: 1)
             )
             
             com.bbttvv.app.core.util.Logger.d(
@@ -540,10 +544,10 @@ object SearchRepository {
 //  搜索排序选项
 enum class SearchOrder(val value: String, val displayName: String) {
     TOTALRANK("totalrank", "综合排序"),
+    CLICK("click", "最多播放"),
     PUBDATE("pubdate", "最新发布"),
-    CLICK("click", "播放最多"),
-    DM("dm", "弹幕最多"),
-    STOW("stow", "收藏最多")
+    DM("dm", "最多弹幕"),
+    STOW("stow", "最多收藏")
 }
 
 //  搜索时长筛选

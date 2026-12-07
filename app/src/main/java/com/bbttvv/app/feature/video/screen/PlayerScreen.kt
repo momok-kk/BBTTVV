@@ -82,6 +82,10 @@ fun PlayerScreen(
 
     val overlayStateMachine = remember { PlayerOverlayStateMachine() }
     val overlayUiState = overlayStateMachine.uiState
+    val subtitles by viewModel.subtitleUiState.collectAsStateWithLifecycle()
+    LaunchedEffect(overlayUiState.activePanel, uiState.info?.bvid, uiState.info?.cid) {
+        if (overlayUiState.activePanel == PlayerAction.Subtitles) viewModel.loadSubtitleTracks()
+    }
     val isDebugOverlayVisible = overlayUiState.showDebugOverlay
     val hasSponsorNavigation = remember(sponsorUiState.segments) {
         sponsorUiState.segments.any { segment -> segment.isNavigationType }
@@ -98,6 +102,7 @@ fun PlayerScreen(
         presentationState.danmakuSettings,
         isDanmakuEnabled,
         sponsorUiState.segments,
+        subtitles,
     ) {
         buildPlayerPanelOptions(
             activePanel = overlayUiState.activePanel,
@@ -105,6 +110,7 @@ fun PlayerScreen(
             danmakuSettings = presentationState.danmakuSettings,
             isDanmakuEnabled = isDanmakuEnabled,
             sponsorSegments = sponsorUiState.segments,
+            subtitles = subtitles,
         )
     }
     val panelOptionsFocusKey = buildPanelOptionsFocusKey(panelOptions)
@@ -391,6 +397,15 @@ fun PlayerScreen(
             maskEnabled = presentationState.danmakuSettings.smartMaskEnabled,
             videoAspectRatio = videoAspectRatio,
         )
+
+        if (!isCommentsPanelVisible && subtitles.cues.isNotEmpty()) {
+            PlayerSubtitleOverlay(
+                player = exoPlayer,
+                cues = subtitles.cues,
+                overlayMode = overlayUiState.overlayMode,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
 
         PlayerOverlaySection(
             viewModel = viewModel,

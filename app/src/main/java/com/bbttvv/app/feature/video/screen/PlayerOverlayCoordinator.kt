@@ -19,6 +19,9 @@ import com.bbttvv.app.core.store.player.DanmakuSettings
 import com.bbttvv.app.core.store.player.DanmakuSettingsStore
 import com.bbttvv.app.feature.video.viewmodel.PlayerUiState
 import com.bbttvv.app.feature.video.viewmodel.PlayerViewModel
+import com.bbttvv.app.feature.video.viewmodel.PlayerSubtitleUiState
+import com.bbttvv.app.feature.video.viewmodel.SUBTITLE_OFF
+import com.bbttvv.app.feature.video.viewmodel.SUBTITLE_RETRY
 import com.bbttvv.app.data.model.response.SponsorSegment
 import com.bbttvv.app.ui.player.formatDanmakuAreaRatio
 import com.bbttvv.app.ui.player.formatDanmakuFontWeight
@@ -119,6 +122,7 @@ internal fun buildPlayerPanelOptions(
     danmakuSettings: DanmakuSettings,
     isDanmakuEnabled: Boolean,
     sponsorSegments: List<SponsorSegment> = emptyList(),
+    subtitles: PlayerSubtitleUiState = PlayerSubtitleUiState(),
 ): List<PanelOption> {
     return when (activePanel) {
         PlayerAction.Speed -> PLAYER_PLAYBACK_SPEED_PRESETS
@@ -144,6 +148,22 @@ internal fun buildPlayerPanelOptions(
             danmakuSettings = danmakuSettings,
             isDanmakuEnabled = isDanmakuEnabled,
         )
+        PlayerAction.Subtitles -> buildList {
+            val status = when {
+                subtitles.isLoading || (subtitles.tracks == null && subtitles.error == null) -> "正在加载字幕…"
+                subtitles.tracks?.isEmpty() == true -> "此视频暂无可用字幕"
+                else -> null
+            }
+            val isOff = subtitles.selectedKey == SUBTITLE_OFF
+            add(PanelOption(SUBTITLE_OFF, "关闭字幕", subtitle = status.takeIf { isOff }, isSelected = isOff))
+            subtitles.tracks.orEmpty().forEach { track ->
+                val selected = track.key == subtitles.selectedKey
+                add(PanelOption(track.key, track.label, subtitle = status.takeIf { selected }, isSelected = selected))
+            }
+            subtitles.error?.let { error ->
+                add(PanelOption(SUBTITLE_RETRY, "重试字幕", subtitle = error))
+            }
+        }
         PlayerAction.SponsorNavigation -> buildSponsorNavigationOptions(sponsorSegments)
         PlayerAction.Comments,
         PlayerAction.Debug,
@@ -205,6 +225,8 @@ internal fun handlePlayerOverlayEffect(
             presentationState.hideCommentsPanel()
             viewModel.jumpToSponsorSegment(effect.segmentUuid)
         }
+
+        is PlayerOverlayEffect.SelectSubtitle -> viewModel.selectSubtitle(effect.key)
 
         is PlayerOverlayEffect.ActivateDanmakuSetting -> {
             presentationState.hideCommentsPanel()

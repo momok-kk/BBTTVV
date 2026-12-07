@@ -343,6 +343,7 @@ private fun actionSecondaryText(
             .ifBlank { null }
             ?.let(::compactActionValue)
         PlayerAction.Danmaku -> if (isDanmakuEnabled) "开启" else "关闭"
+        PlayerAction.Subtitles -> null
         PlayerAction.SponsorNavigation -> null
         PlayerAction.Debug -> null
     }

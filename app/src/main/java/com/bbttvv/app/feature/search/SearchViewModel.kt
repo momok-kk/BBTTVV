@@ -16,6 +16,7 @@ import com.bbttvv.app.data.model.response.SearchType
 import com.bbttvv.app.data.model.response.SearchUpItem
 import com.bbttvv.app.data.model.response.VideoItem
 import com.bbttvv.app.data.repository.BlockedUpRepository
+import com.bbttvv.app.data.repository.SearchOrder
 import com.bbttvv.app.data.repository.SearchRepository
 import com.bbttvv.app.data.repository.VideoDetailRepository
 import com.bbttvv.app.data.repository.mergeSearchPageResults
@@ -31,6 +32,7 @@ data class SearchUiState(
     val query: String = "",
     val hasSubmittedQuery: Boolean = false,
     val searchType: SearchType = SearchType.VIDEO,
+    val videoOrder: SearchOrder = SearchOrder.TOTALRANK,
     val isSearching: Boolean = false,
     val errorMessage: String? = null,
     val defaultSearchHint: String = "Search video or creator",
@@ -62,6 +64,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private data class SearchPageKey(
         val keyword: String = "",
         val searchType: SearchType = SearchType.VIDEO,
+        val order: SearchOrder = SearchOrder.TOTALRANK,
         val page: Int = 1
     )
 
@@ -96,7 +99,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     private val searchPaging = PagedGridStateMachine(initialKey = SearchPageKey())
     private var suggestJob: Job? = null
-    private var loadMoreJob: Job? = null
+    private var searchRequestJob: Job? = null
     private var blockedMids: Set<Long> = emptySet()
     private var initialLoadStarted = false
 
@@ -118,8 +121,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onQueryChange(query: String) {
         searchPaging.resetTo(SearchPageKey())
-        loadMoreJob?.cancel()
-        loadMoreJob = null
+        cancelSearchRequest()
         _uiState.update {
             it.copy(
                 query = query,
@@ -145,6 +147,15 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setVideoOrder(order: SearchOrder) {
+        val state = _uiState.value
+        if (state.searchType == SearchType.VIDEO && state.videoOrder == order && state.errorMessage == null) return
+        _uiState.update { it.copy(searchType = SearchType.VIDEO, videoOrder = order) }
+        if (state.hasSubmittedQuery && state.query.isNotBlank()) {
+            search(recordHistory = false)
+        }
+    }
+
     fun applyKeyword(keyword: String) {
         _uiState.update { it.copy(query = keyword) }
         search()
@@ -153,8 +164,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     fun returnToSearchHome() {
         searchPaging.resetTo(SearchPageKey())
         suggestJob?.cancel()
-        loadMoreJob?.cancel()
-        loadMoreJob = null
+        cancelSearchRequest()
         _uiState.update {
             it.copy(
                 query = "",
@@ -175,7 +185,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun search() {
+    fun search() = search(recordHistory = true)
+
+    private fun search(recordHistory: Boolean) {
         val state = _uiState.value
         val typedKeyword = state.query.trim()
         val keyword = if (typedKeyword.isNotBlank()) {
@@ -189,16 +201,16 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val requestType = state.searchType
-        loadMoreJob?.cancel()
-        loadMoreJob = null
-        searchPaging.resetTo(
-            SearchPageKey(
-                keyword = keyword,
-                searchType = requestType,
-                page = 1
-            )
+        val requestKey = SearchPageKey(
+            keyword = keyword,
+            searchType = state.searchType,
+            order = state.searchOrder,
         )
+        if (state.isSearching && searchPaging.snapshot().nextKey == requestKey) return
+
+        suggestJob?.cancel()
+        cancelSearchRequest()
+        searchPaging.resetTo(requestKey)
 
         _uiState.update {
             it.copy(
@@ -218,9 +230,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 articleResults = emptyList()
             )
         }
-        saveHistory(keyword)
+        if (recordHistory) saveHistory(keyword)
 
-        viewModelScope.launch {
+        searchRequestJob = viewModelScope.launch {
             runSearch(isRefresh = true)
         }
     }
@@ -236,14 +248,14 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         if (pagingState.isLoading ||
             pagingState.endReached ||
             nextKey.keyword != state.query ||
-            nextKey.searchType != state.searchType
+            nextKey.searchType != state.searchType ||
+            nextKey.order != state.searchOrder
         ) {
             return
         }
 
         _uiState.update { it.copy(isLoadingMore = true, errorMessage = null) }
-        loadMoreJob?.cancel()
-        loadMoreJob = viewModelScope.launch {
+        searchRequestJob = viewModelScope.launch {
             runSearch(isRefresh = false)
         }
     }
@@ -292,11 +304,12 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                     errorMessage = error.message ?: "Search failed."
                 )
             }
-        } finally {
-            if (searchPaging.snapshot().generation == startGeneration) {
-                loadMoreJob = null
-            }
         }
+    }
+
+    private fun cancelSearchRequest() {
+        searchRequestJob?.cancel()
+        searchRequestJob = null
     }
 
     private suspend fun fetchSearchPage(key: SearchPageKey): SearchPagePayload {
@@ -304,6 +317,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             SearchType.VIDEO -> {
                 val (videos, pageInfo) = SearchRepository.search(
                     keyword = key.keyword,
+                    order = key.order,
                     page = key.page
                 ).getOrElse { error -> throw error }
                 SearchPagePayload.Videos(
@@ -416,8 +430,12 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         return searchPaging.snapshot().generation == generation &&
             state.query == key.keyword &&
-            state.searchType == key.searchType
+            state.searchType == key.searchType &&
+            state.searchOrder == key.order
     }
+
+    private val SearchUiState.searchOrder: SearchOrder
+        get() = if (searchType == SearchType.VIDEO) videoOrder else SearchOrder.TOTALRANK
 
     private fun observeHistory() {
         viewModelScope.launch {

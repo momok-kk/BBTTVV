@@ -35,11 +35,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,6 +56,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import com.bbttvv.app.data.model.response.SearchType
 import com.bbttvv.app.data.model.response.VideoItem
+import com.bbttvv.app.data.repository.SearchOrder
 import com.bbttvv.app.ui.components.AppTopBarDefaults
 import com.bbttvv.app.ui.components.AppTopLevelTab
 import com.bbttvv.app.ui.components.TvTextInput
@@ -87,6 +91,7 @@ internal fun SearchScreen(
     val categoryFocusRequesters = remember {
         List(visibleSearchTypes.size) { FocusRequester() }
     }
+    val orderFocusRequesters = remember { SearchOrder.entries.associateWith { FocusRequester() } }
     val videoGridFocusState = remember { HomeRecommendGridFocusState() }
     val firstHotSearchFocusRequester = remember { FocusRequester() }
     val historyKeywords = uiState.historyList.map { it.keyword }
@@ -94,13 +99,17 @@ internal fun SearchScreen(
         List(historyKeywords.size) { FocusRequester() }
     }
     val searchResultsMode = uiState.hasSubmittedQuery
+    val showVideoOrder = !searchResultsMode || uiState.searchType == SearchType.VIDEO
     var searchInputHasFocus by remember { mutableStateOf(false) }
     var searchCategoryHasFocus by remember { mutableStateOf(false) }
+    var searchOrderHasFocus by remember { mutableStateOf(false) }
     var videoGridHasFocus by remember { mutableStateOf(false) }
     var pendingSearchHomeFocus by remember { mutableStateOf(false) }
     var pendingSubmittedResultFocus by remember { mutableStateOf(false) }
     val latestSearchInputHasFocus by rememberUpdatedState(searchInputHasFocus)
     val latestSearchCategoryHasFocus by rememberUpdatedState(searchCategoryHasFocus)
+    val latestSearchOrderHasFocus by rememberUpdatedState(searchOrderHasFocus)
+    val latestVideoOrder by rememberUpdatedState(uiState.videoOrder)
     val searchResultHeaderState = rememberHomeCollapsingHeaderState()
     val hotColumnCount = 2
 
@@ -154,6 +163,36 @@ internal fun SearchScreen(
         }.getOrDefault(false)
     }
 
+    fun requestSearchOrderFocus(): Boolean {
+        if (!isHomeTabActive || !showVideoOrder) return false
+        searchResultHeaderState.reset()
+        return runCatching { orderFocusRequesters.getValue(latestVideoOrder).requestFocus() }.getOrDefault(false)
+    }
+
+    fun requestHistoryOrHotSearchFocus(): Boolean {
+        val requester = historyFocusRequesters.firstOrNull()
+            ?: firstHotSearchFocusRequester.takeIf { uiState.hotList.isNotEmpty() }
+            ?: return false
+        return runCatching { requester.requestFocus() }.getOrDefault(false)
+    }
+
+    fun requestSearchResultGridFocus(index: Int): Boolean {
+        val hasResults = when (uiState.searchType) {
+            SearchType.VIDEO -> uiState.videoResults.isNotEmpty()
+            SearchType.UP -> uiState.upResults.isNotEmpty()
+            else -> false
+        }
+        val tab = focusTab ?: return false
+        val coordinator = focusCoordinator ?: return false
+        if (!isHomeTabActive || !hasResults) return false
+        coordinator.requestRegionFocus(
+            tab = tab,
+            region = HomeFocusRegion.Grid,
+            entryHint = HomeFocusEntryHint(preferredIndex = index),
+        )
+        return true
+    }
+
     fun submitSearch() {
         pendingSubmittedResultFocus = true
         viewModel.search()
@@ -174,7 +213,7 @@ internal fun SearchScreen(
         searchResultHeaderState.reset()
     }
 
-    LaunchedEffect(uiState.query, uiState.searchType) {
+    LaunchedEffect(uiState.query, uiState.searchType, uiState.videoOrder) {
         searchResultHeaderState.reset()
     }
 
@@ -190,20 +229,7 @@ internal fun SearchScreen(
             return@LaunchedEffect
         }
         withFrameNanos { }
-        val hasResults = when (uiState.searchType) {
-            SearchType.VIDEO -> uiState.videoResults.isNotEmpty()
-            SearchType.UP -> uiState.upResults.isNotEmpty()
-            else -> false
-        }
-        val tab = focusTab
-        val coordinator = focusCoordinator
-        if (hasResults && isHomeTabActive && tab != null && coordinator != null) {
-            coordinator.requestRegionFocus(
-                tab = tab,
-                region = HomeFocusRegion.Grid,
-                entryHint = HomeFocusEntryHint(preferredIndex = 0),
-            )
-        } else {
+        if (!requestSearchResultGridFocus(0)) {
             requestSearchCategoryFocus()
         }
         pendingSubmittedResultFocus = false
@@ -211,6 +237,10 @@ internal fun SearchScreen(
 
     BackHandler(enabled = isHomeTabActive && searchResultsMode && videoGridHasFocus) {
         returnToSearchHomeFromResultGrid()
+    }
+
+    BackHandler(enabled = isHomeTabActive && showVideoOrder && searchOrderHasFocus) {
+        if (searchResultsMode) requestSearchCategoryFocus() else requestSearchInputFocus()
     }
 
     DisposableEffect(focusCoordinator, focusTab, searchBarFocusRequester, isHomeTabActive) {
@@ -261,6 +291,22 @@ internal fun SearchScreen(
         }
     }
 
+    DisposableEffect(focusCoordinator, focusTab, showVideoOrder, isHomeTabActive) {
+        val registration = if (isHomeTabActive && showVideoOrder && focusCoordinator != null && focusTab != null) {
+            focusCoordinator.registerContentTarget(
+                tab = focusTab,
+                region = HomeFocusRegion.SearchOrder,
+                target = object : HomeFocusTarget {
+                    override fun tryRequestFocus(): Boolean = requestSearchOrderFocus()
+                    override fun hasFocus(): Boolean = latestSearchOrderHasFocus
+                },
+            )
+        } else {
+            null
+        }
+        onDispose { registration?.unregister() }
+    }
+
     val searchBarModifier = Modifier.focusRequester(searchBarFocusRequester)
         .onFocusChanged { focusState ->
             searchInputHasFocus = focusState.isFocused || focusState.hasFocus
@@ -272,6 +318,31 @@ internal fun SearchScreen(
         }
         .width(400.dp)
 
+    val orderRow: @Composable () -> Unit = {
+        SearchOrderRow(
+            selected = uiState.videoOrder,
+            focusRequesters = orderFocusRequesters,
+            onSelect = { order ->
+                pendingSubmittedResultFocus = false
+                viewModel.setVideoOrder(order)
+            },
+            onFocusUp = {
+                if (searchResultsMode) requestSearchCategoryFocus() else requestSearchInputFocus()
+            },
+            onFocusDown = {
+                if (searchResultsMode) requestSearchResultGridFocus(0) else requestHistoryOrHotSearchFocus()
+            },
+            onFocusChanged = { focused ->
+                searchOrderHasFocus = focused
+                if (focused) {
+                    videoGridHasFocus = false
+                    searchResultHeaderState.reset()
+                    noteSearchRegionFocused(HomeFocusRegion.SearchOrder)
+                }
+            },
+        )
+    }
+
     if (!searchResultsMode) {
         Column(
             modifier = Modifier.fillMaxSize()
@@ -282,17 +353,10 @@ internal fun SearchScreen(
                 onValueChange = viewModel::onQueryChange,
                 onSubmit = ::submitSearch,
                 onRequestTopBarFocus = onRequestTopBarFocus,
-                onMoveFocusDown = {
-                    if (historyFocusRequesters.isNotEmpty()) {
-                        runCatching { historyFocusRequesters.first().requestFocus() }.getOrDefault(false)
-                    } else if (uiState.hotList.isNotEmpty()) {
-                        runCatching { firstHotSearchFocusRequester.requestFocus() }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                },
+                onMoveFocusDown = ::requestSearchOrderFocus,
                 modifier = searchBarModifier
             )
+            orderRow()
             if (uiState.historyList.isNotEmpty() || uiState.hotList.isNotEmpty()) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(hotColumnCount),
@@ -315,7 +379,7 @@ internal fun SearchScreen(
                                 onClick = { viewModel.applyKeyword(history.keyword) },
                                 onFocusUp = {
                                     if (index < hotColumnCount) {
-                                        requestSearchInputFocus()
+                                        requestSearchOrderFocus()
                                     } else {
                                         false
                                     }
@@ -342,7 +406,7 @@ internal fun SearchScreen(
                                     if (historyFocusRequesters.isNotEmpty()) {
                                         runCatching { historyFocusRequesters.last().requestFocus() }.getOrDefault(false)
                                     } else {
-                                        requestSearchInputFocus()
+                                        requestSearchOrderFocus()
                                     }
                                 } else {
                                     false
@@ -383,17 +447,10 @@ internal fun SearchScreen(
                         focusRequesters = categoryFocusRequesters,
                         onFocusUp = ::requestSearchInputFocus,
                         onFocusDown = { index ->
-                            val tab = focusTab
-                            val coordinator = focusCoordinator
-                            if (isHomeTabActive && tab != null && coordinator != null) {
-                                coordinator.requestRegionFocus(
-                                    tab = tab,
-                                    region = HomeFocusRegion.Grid,
-                                    entryHint = HomeFocusEntryHint(preferredIndex = index),
-                                )
-                                true
+                            if (showVideoOrder) {
+                                requestSearchOrderFocus()
                             } else {
-                                false
+                                requestSearchResultGridFocus(index)
                             }
                         },
                         onFocusChanged = { focused ->
@@ -405,6 +462,7 @@ internal fun SearchScreen(
                             }
                         }
                     )
+                    if (showVideoOrder) orderRow()
                 }
             }
         ) { topPadding, onScrollOffset ->
@@ -417,55 +475,78 @@ internal fun SearchScreen(
                 ) {
                     Text(text = "搜索中...", color = if (isLightTheme) Color(0xFF61666D) else Color.White)
                 }
-            } else if (!uiState.errorMessage.isNullOrBlank()) {
+            } else if (!uiState.errorMessage.isNullOrBlank() && (!showVideoOrder || uiState.videoResults.isEmpty())) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = topPadding),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = uiState.errorMessage ?: "Search failed.", color = Color(0xFFFB7299))
+                    val message = uiState.errorMessage.orEmpty()
+                    Text(
+                        text = if (showVideoOrder) "$message\n选择当前排序可重试" else message,
+                        textAlign = TextAlign.Center,
+                        color = Color(0xFFFB7299),
+                    )
+                }
+            } else if (uiState.searchType == SearchType.VIDEO && uiState.videoResults.isEmpty() && !uiState.hasMoreResults) {
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(top = topPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "没有找到相关视频", color = LocalTvSemanticColors.current.secondaryText)
                 }
             } else if (uiState.searchType == SearchType.VIDEO) {
-                VideoCardRecyclerGrid(
-                    videos = uiState.videoResults,
-                    contentPadding = PaddingValues(
-                        start = AppTopBarDefaults.HeaderContentHorizontalPadding,
-                        end = AppTopBarDefaults.HeaderContentHorizontalPadding,
-                        top = topPadding,
-                        bottom = AppTopBarDefaults.HeaderContentBottomPadding
-                    ),
-                    modifier = Modifier.fillMaxSize(),
-                    gridColumnCount = 4,
-                    scrollResetKey = uiState.searchType,
-                    scrollResetOnFirstComposition = false,
-                    allowChildDrawingOutsideBounds = false,
-                    focusState = videoGridFocusState,
-                    focusCoordinator = focusCoordinator,
-                    focusTab = focusTab,
-                    videoCardRecycledViewPool = videoCardRecycledViewPool,
-                    onVerticalScrollOffsetChanged = onScrollOffset,
-                    canLoadMore = {
-                        uiState.hasMoreResults &&
-                            !uiState.isSearching &&
-                            !uiState.isLoadingMore
-                    },
-                    loadMoreInProgress = uiState.isSearching || uiState.isLoadingMore,
-                    onLoadMore = viewModel::loadMore,
-                    onTopRowDpadUp = {
-                        requestSearchCategoryFocus()
-                    },
-                    onBackToTopBar = {
-                        returnToSearchHomeFromResultGrid()
-                    },
-                    onVideoFocused = { _, _ ->
-                        videoGridHasFocus = true
-                    },
-                    onVideoClick = { video, key ->
-                        viewModel.primeVideoDetail(video)
-                        onOpenVideo(key, video)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    VideoCardRecyclerGrid(
+                        videos = uiState.videoResults,
+                        contentPadding = PaddingValues(
+                            start = AppTopBarDefaults.HeaderContentHorizontalPadding,
+                            end = AppTopBarDefaults.HeaderContentHorizontalPadding,
+                            top = topPadding,
+                            bottom = AppTopBarDefaults.HeaderContentBottomPadding
+                        ),
+                        modifier = Modifier.fillMaxSize(),
+                        gridColumnCount = 4,
+                        scrollResetKey = uiState.query to uiState.videoOrder,
+                        scrollResetOnFirstComposition = false,
+                        allowChildDrawingOutsideBounds = false,
+                        focusState = videoGridFocusState,
+                        focusCoordinator = focusCoordinator,
+                        focusTab = focusTab,
+                        videoCardRecycledViewPool = videoCardRecycledViewPool,
+                        onVerticalScrollOffsetChanged = onScrollOffset,
+                        canLoadMore = {
+                            uiState.hasMoreResults &&
+                                !uiState.isSearching &&
+                                !uiState.isLoadingMore
+                        },
+                        loadMoreInProgress = uiState.isSearching || uiState.isLoadingMore,
+                        onLoadMore = viewModel::loadMore,
+                        onTopRowDpadUp = ::requestSearchOrderFocus,
+                        onBackToTopBar = {
+                            returnToSearchHomeFromResultGrid()
+                        },
+                        onVideoFocused = { _, _ ->
+                            videoGridHasFocus = true
+                        },
+                        onVideoClick = { video, key ->
+                            viewModel.primeVideoDetail(video)
+                            onOpenVideo(key, video)
+                        }
+                    )
+                    uiState.errorMessage?.let { message ->
+                        Text(
+                            text = "$message · 到底部按方向下键重试",
+                            color = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 16.dp)
+                                .background(Color(0xDC222733), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
                     }
-                )
+                }
             } else if (uiState.searchType == SearchType.UP) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     UpSearchRecyclerGrid(
@@ -698,6 +779,42 @@ private fun SearchCategoryTabs(
 }
 
 @Composable
+private fun SearchOrderRow(
+    selected: SearchOrder,
+    focusRequesters: Map<SearchOrder, FocusRequester>,
+    onSelect: (SearchOrder) -> Unit,
+    onFocusUp: () -> Boolean,
+    onFocusDown: () -> Boolean,
+    onFocusChanged: (Boolean) -> Unit,
+) {
+    val orders = SearchOrder.entries
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        orders.forEachIndexed { index, order ->
+            CategoryPill(
+                label = order.displayName,
+                selected = order == selected,
+                onClick = { onSelect(order) },
+                onFocusUp = onFocusUp,
+                onFocusDown = onFocusDown,
+                onFocusChanged = onFocusChanged,
+                emphasizeSelection = true,
+                modifier = Modifier.focusRequester(focusRequesters.getValue(order))
+                    .focusProperties {
+                        left = orders.getOrNull(index - 1)?.let(focusRequesters::getValue) ?: FocusRequester.Cancel
+                        right = orders.getOrNull(index + 1)?.let(focusRequesters::getValue) ?: FocusRequester.Cancel
+                        up = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    },
+            )
+        }
+    }
+}
+
+@Composable
 private fun CategoryPill(
     label: String,
     selected: Boolean,
@@ -705,11 +822,16 @@ private fun CategoryPill(
     onFocusUp: () -> Boolean,
     onFocusDown: () -> Boolean,
     onFocusChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    emphasizeSelection: Boolean = false,
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val semanticColors = LocalTvSemanticColors.current
-    val backgroundColor = if (isFocused) semanticColors.focusContainer else Color.Transparent
+    val backgroundColor = when {
+        isFocused -> semanticColors.focusContainer
+        selected && emphasizeSelection -> semanticColors.accent.copy(alpha = 0.18f)
+        else -> Color.Transparent
+    }
     val textColor = when {
         isFocused -> semanticColors.focusContent
         selected -> if (semanticColors.focusContainer == semanticColors.accent) semanticColors.accent else semanticColors.primaryText
@@ -734,11 +856,6 @@ private fun CategoryPill(
                 isFocused = it.isFocused
                 onFocusChanged(it.isFocused)
             }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN) {
                     when (keyEvent.nativeKeyEvent.keyCode) {
@@ -748,6 +865,12 @@ private fun CategoryPill(
                 }
                 false
             }
+            .semantics { this.selected = selected }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(
                 horizontal = AppTopBarDefaults.PillHorizontalPadding,
                 vertical = AppTopBarDefaults.PillVerticalPadding

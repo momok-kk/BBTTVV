@@ -21,6 +21,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Request
 
+private const val MAX_SUBTITLE_BODY_BYTES = 2L * 1024 * 1024
+
 object SubtitleAndAuxRepository {
     private val api get() = VideoSessionService.api
     private val subtitleCueCache get() = VideoCacheService.subtitleCueCache
@@ -280,6 +282,8 @@ object SubtitleAndAuxRepository {
                 val message = "PlayerInfo fallback error: ${fallback.code}"
                 Result.failure(primaryError ?: Exception(message))
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (fallbackError: Exception) {
             Result.failure(primaryError ?: fallbackError)
         }
@@ -352,7 +356,12 @@ object SubtitleAndAuxRepository {
                             IllegalStateException("字幕请求失败: HTTP ${call.code}")
                         )
                     }
-                    val rawJson = call.body.string()
+                    val body = call.body
+                    val input = body.source()
+                    if (body.contentLength() > MAX_SUBTITLE_BODY_BYTES || input.request(MAX_SUBTITLE_BODY_BYTES + 1)) {
+                        return@withContext Result.failure(IllegalStateException("字幕文件超出大小限制"))
+                    }
+                    val rawJson = input.readUtf8().removePrefix("\uFEFF")
                     val cues = com.bbttvv.app.core.util.parseBiliSubtitleBody(rawJson)
                     if (!AccountSessionEpoch.isCurrent(epoch)) throw CancellationException("Account changed")
                     subtitleCueCache.putForEpoch(cacheKey, cues, epoch)

@@ -1,7 +1,7 @@
 package com.bbttvv.build;
 
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.StringReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -39,13 +39,19 @@ public abstract class BumpReleaseVersionTask extends DefaultTask {
     }
 
     public static AppVersion readAppVersion(File file) {
+        try {
+            return parseAppVersion(Files.readString(file.toPath()));
+        } catch (IOException error) {
+            throw new IllegalStateException("Failed to read app version file: " + file, error);
+        }
+    }
+
+    public static AppVersion parseAppVersion(String text) {
         Properties properties = new Properties();
-        if (file.exists()) {
-            try (FileInputStream input = new FileInputStream(file)) {
-                properties.load(input);
-            } catch (IOException error) {
-                throw new IllegalStateException("Failed to read app version file: " + file, error);
-            }
+        try {
+            properties.load(new StringReader(text));
+        } catch (IOException error) {
+            throw new IllegalStateException("Failed to parse app version properties", error);
         }
         return new AppVersion(
                 parseVersionCode(properties.getProperty("versionCode")),
@@ -55,14 +61,14 @@ public abstract class BumpReleaseVersionTask extends DefaultTask {
 
     private static int parseVersionCode(String value) {
         if (value == null || value.isBlank()) {
-            return 2;
+            throw new IllegalArgumentException("version.properties must define versionCode");
         }
         return Integer.parseInt(value.trim());
     }
 
     private static String readVersionName(String value) {
         if (value == null || value.isBlank()) {
-            return "1.00";
+            throw new IllegalArgumentException("version.properties must define versionName");
         }
         return value.trim();
     }

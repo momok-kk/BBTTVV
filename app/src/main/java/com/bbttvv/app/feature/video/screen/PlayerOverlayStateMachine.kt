@@ -28,6 +28,7 @@ internal enum class PlayerAction(val label: String, val symbol: String) {
     Speed("播放速度", "倍"),
     Quality("画质选择", "清"),
     Danmaku("弹幕设置", "弹"),
+    Subtitles("字幕", "字"),
     SponsorNavigation("空降导航", "空"),
     Debug("调试信息", "D"),
 }
@@ -118,6 +119,7 @@ internal sealed interface PlayerOverlayEffect {
     data class ChangeQuality(val qualityId: Int) : PlayerOverlayEffect
     data class JumpToSponsorSegment(val segmentUuid: String) : PlayerOverlayEffect
     data class ActivateDanmakuSetting(val key: String) : PlayerOverlayEffect
+    data class SelectSubtitle(val key: String) : PlayerOverlayEffect
 }
 
 internal class PlayerOverlayStateMachine {
@@ -603,6 +605,7 @@ internal class PlayerOverlayStateMachine {
 
             PlayerAction.Speed,
             PlayerAction.Quality,
+            PlayerAction.Subtitles,
             PlayerAction.SponsorNavigation -> {
                 uiState = uiState.copy(
                     activePanel = action,
@@ -630,11 +633,12 @@ internal class PlayerOverlayStateMachine {
             }
 
             PlayerAction.Danmaku -> onEffect(PlayerOverlayEffect.ActivateDanmakuSetting(option.key))
+            PlayerAction.Subtitles -> onEffect(PlayerOverlayEffect.SelectSubtitle(option.key))
             PlayerAction.SponsorNavigation -> onEffect(PlayerOverlayEffect.JumpToSponsorSegment(option.key))
             PlayerAction.Comments,
             PlayerAction.Debug -> Unit
         }
-        if (action != PlayerAction.Danmaku) {
+        if (action != PlayerAction.Danmaku && action != PlayerAction.Subtitles) {
             uiState = uiState.copy(activePanel = null)
         }
         showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)

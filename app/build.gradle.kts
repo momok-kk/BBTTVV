@@ -22,8 +22,11 @@ val signingProperties = Properties().apply {
 val releaseSigningKeys = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
 val missingReleaseSigningKeys = releaseSigningKeys.filter { signingProperties.getProperty(it).isNullOrBlank() }
 val hasReleaseKeystore = missingReleaseSigningKeys.isEmpty()
-val bumpReleaseVersion = tasks.register<BumpReleaseVersionTask>("bumpReleaseVersion") {
-    versionFile.set(rootProject.layout.projectDirectory.file("version.properties"))
+val releaseVersionFile = rootProject.layout.projectDirectory.file("version.properties")
+tasks.register<BumpReleaseVersionTask>("bumpReleaseVersion") {
+    group = "versioning"
+    description = "Explicitly increments the version recorded in version.properties."
+    versionFile.set(releaseVersionFile)
 }
 val releaseAbiStr = providers.gradleProperty("bbttvv.releaseAbi")
     .orElse("arm64-v8a")
@@ -46,7 +49,8 @@ gradle.taskGraph.whenReady {
     }
 
     val hasReleaseTaskRequiringKeystore = allTasks.any { task ->
-        task.name.contains("Release", ignoreCase = true) &&
+        task !is BumpReleaseVersionTask &&
+            task.name.contains("Release", ignoreCase = true) &&
             !task.isBaselineProfileGeneratedReleaseTask()
     }
     if (!hasReleaseKeystore && hasReleaseTaskRequiringKeystore) {
@@ -166,9 +170,8 @@ android {
 
 androidComponents {
     onVariants(selector().withBuildType("release")) { variant ->
-        val releaseVersion = bumpReleaseVersion.flatMap { task ->
-            task.versionFile.map { BumpReleaseVersionTask.readAppVersion(it.asFile) }
-        }
+        val releaseVersion = providers.fileContents(releaseVersionFile).asText
+            .map(BumpReleaseVersionTask::parseAppVersion)
         variant.outputs.forEach { output ->
             output.versionCode.set(releaseVersion.map { it.versionCode })
             output.versionName.set(releaseVersion.map { it.versionName })
@@ -178,7 +181,7 @@ androidComponents {
                 group = "build"
                 description = "Exports canonical arm64-v8a and armeabi-v7a release APKs."
                 packagedApkDirectory.set(variant.artifacts.get(SingleArtifact.APK))
-                versionFile.set(bumpReleaseVersion.flatMap { it.versionFile })
+                versionFile.set(releaseVersionFile)
                 outputDirectory.set(layout.buildDirectory.dir("outputs/bbttvv/release"))
             }
             tasks.matching { it.name == "assembleRelease" }.configureEach {
