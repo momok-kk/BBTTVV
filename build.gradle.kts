@@ -2,15 +2,18 @@ buildscript {
     repositories {
         // 与 settings.gradle.kts 一致：阿里云对部分构件返回 502 会中止查找，
         // google 镜像只用于 Google/AndroidX 构件；KSP 使用下方 public 镜像。
-        maven("https://maven.aliyun.com/repository/google") {
-            content {
-                includeGroupByRegex("com\\.android.*")
-                includeGroupByRegex("com\\.google.*")
-                includeGroupByRegex("androidx.*")
-                excludeGroup("com.google.devtools.ksp")
+        // CI（海外 runner）可设置 BBTTVV_DISABLE_MAVEN_MIRRORS=true 跳过镜像，直接用官方仓库。
+        if (System.getenv("BBTTVV_DISABLE_MAVEN_MIRRORS") != "true") {
+            maven("https://maven.aliyun.com/repository/google") {
+                content {
+                    includeGroupByRegex("com\\.android.*")
+                    includeGroupByRegex("com\\.google.*")
+                    includeGroupByRegex("androidx.*")
+                    excludeGroup("com.google.devtools.ksp")
+                }
             }
+            maven("https://maven.aliyun.com/repository/public")
         }
-        maven("https://maven.aliyun.com/repository/public")
         google()
         mavenCentral()
     }

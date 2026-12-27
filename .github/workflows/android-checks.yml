@@ -1,0 +1,35 @@
+name: Android checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # GitHub runner 访问阿里云镜像会收到 502 并中止依赖解析，CI 直接走官方仓库。
+      BBTTVV_DISABLE_MAVEN_MIRRORS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android SDK platform
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort | tail -n 1)"
+          fi
+          yes | "$SDKMANAGER" "platforms;android-36" > /dev/null
+      - name: Test, lint and build debug APK
+        run: >-
+          bash ./gradlew tvVerification --console=plain --continue
+          "-Dorg.gradle.jvmargs=-Xmx2600m -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
