@@ -125,6 +125,7 @@ internal fun rememberRealtimePlaybackState(
             val next = PlayerPlaybackState(
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
                 durationMs = exoPlayer.duration.takeIf { it > 0L } ?: playbackState.durationMs,
+                bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                 isPlaying = exoPlayer.isPlaying,
                 playWhenReady = exoPlayer.playWhenReady,
                 isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING,
@@ -302,11 +303,10 @@ private fun PlaybackProgressBlock(
     trailingContent: @Composable RowScope.() -> Unit = {},
 ) {
     val isLightTheme = LocalIsLightTheme.current
-    val positionMs = positionOverrideMs ?: playbackState.positionMs
-    val progress = when {
-        playbackState.durationMs <= 0L -> 0f
-        else -> (positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    }
+    val durationMs = playbackState.durationMs
+    val progress = timelineFraction(playbackState.positionMs, durationMs)
+    val buffered = timelineFraction(playbackState.bufferedPositionMs, durationMs)
+    val previewProgress = positionOverrideMs?.let { timelineFraction(it, durationMs) }
 
     val blockBackground = if (isFocused) {
         if (isLightTheme) Color.Black.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.16f)
@@ -334,6 +334,8 @@ private fun PlaybackProgressBlock(
     ) {
         SegmentedProgressBar(
             progress = progress,
+            buffered = buffered,
+            previewProgress = previewProgress,
             marks = sponsorMarkers,
             heatmapPoints = heatmapPoints,
             modifier = Modifier
@@ -347,7 +349,7 @@ private fun PlaybackProgressBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = formatDuration(positionMs),
+                text = formatDuration(playbackState.positionMs),
                 color = if (isLightTheme) Color(0xFF18191C) else Color.White,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -367,9 +369,18 @@ private fun PlaybackProgressBlock(
     }
 }
 
+internal fun timelineFraction(positionMs: Long, durationMs: Long): Float =
+    if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
 @Composable
 private fun SegmentedProgressBar(
     progress: Float,
+    buffered: Float,
+    previewProgress: Float?,
     marks: List<SponsorProgressMark>,
     heatmapPoints: List<ProgressHeatmapPoint>,
     modifier: Modifier = Modifier,
@@ -412,6 +423,16 @@ private fun SegmentedProgressBar(
                 style = Stroke(width = 0.5.dp.toPx())
             )
         }
+        if (buffered > progress) {
+            val bufferedColor = if (isLightTheme) Color.Black.copy(alpha = 0.22f)
+                else Color.White.copy(alpha = 0.35f)
+            drawRoundRect(
+                color = bufferedColor,
+                topLeft = Offset(size.width * progress, progressTop),
+                size = Size(width = size.width * (buffered - progress), height = progressHeight),
+                cornerRadius = corner,
+            )
+        }
         drawRoundRect(
             color = progressColor,
             topLeft = Offset(0f, progressTop),
@@ -449,6 +470,19 @@ private fun SegmentedProgressBar(
                     )
                 }
             }
+        }
+        previewProgress?.let { fraction ->
+            val center = Offset(
+                (size.width * fraction).coerceIn(radius, (size.width - radius).coerceAtLeast(radius)),
+                progressTop + radius,
+            )
+            drawCircle(color = Color(0xFFFB7299), radius = radius, center = center)
+            drawCircle(
+                color = Color.White,
+                radius = radius,
+                center = center,
+                style = Stroke(width = 1.dp.toPx()),
+            )
         }
     }
 }

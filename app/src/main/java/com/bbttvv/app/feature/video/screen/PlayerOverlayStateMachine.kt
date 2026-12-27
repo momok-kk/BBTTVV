@@ -40,6 +40,7 @@ internal data class PanelOption(
     val valueText: String? = null,
     val isSelected: Boolean = false,
     val isEnabled: Boolean = true,
+    val isAdjustable: Boolean = false,
     val presentation: PanelOptionPresentation = PanelOptionPresentation.Choice,
 )
 
@@ -62,7 +63,7 @@ internal fun resolvePlayerPanelLayout(activePanel: PlayerAction): PlayerPanelLay
 
 internal fun buildPanelOptionsFocusKey(options: List<PanelOption>): String {
     return options.joinToString(separator = "|") { option ->
-        "${option.key}:${option.isSelected}"
+        "${option.key}:${option.isSelected}:${option.isEnabled}"
     }
 }
 
@@ -73,9 +74,13 @@ internal data class PlayerOverlayUiState(
     val fullControlsFocus: PlayerFullControlsFocus = PlayerFullControlsFocus.Progress,
     val selectedActionIndex: Int = 0,
     val activePanel: PlayerAction? = null,
-    val selectedPanelIndex: Int = 0,
+    val selectedPanelIndex: Int = -1,
+    val selectedPanelKey: String? = null,
+    val isChangingQuality: Boolean = false,
+    val qualityError: String? = null,
     val showDebugOverlay: Boolean = false,
     val isScrubbing: Boolean = false,
+    val scrubKeyCode: Int = KeyEvent.KEYCODE_UNKNOWN,
     val scrubDirection: Int = 0,
     val scrubPreviewPositionMs: Long? = null,
     val resumePlaybackAfterScrub: Boolean = false,
@@ -98,7 +103,10 @@ internal fun PlayerOverlayUiState.withSyncedActions(actions: List<PlayerAction>)
     return copy(
         selectedActionIndex = selectedActionIndex.coerceIn(0, actions.lastIndex.coerceAtLeast(0)),
         activePanel = if (activePanelStillAvailable) currentPanel else null,
-        selectedPanelIndex = if (activePanelStillAvailable) selectedPanelIndex else 0,
+        selectedPanelIndex = if (activePanelStillAvailable) selectedPanelIndex else -1,
+        selectedPanelKey = selectedPanelKey.takeIf { activePanelStillAvailable },
+        isChangingQuality = activePanelStillAvailable && isChangingQuality,
+        qualityError = qualityError.takeIf { activePanelStillAvailable },
         fullControlsFocus = nextFullControlsFocus,
     )
 }
@@ -106,6 +114,8 @@ internal fun PlayerOverlayUiState.withSyncedActions(actions: List<PlayerAction>)
 internal sealed interface PlayerOverlayEffect {
     data object ClearSeekPreview : PlayerOverlayEffect
     data object TogglePlayback : PlayerOverlayEffect
+    data object ResumeAfterCanceledSeek : PlayerOverlayEffect
+    data object CancelQualityChange : PlayerOverlayEffect
     data object ToggleDanmaku : PlayerOverlayEffect
     data object OpenComments : PlayerOverlayEffect
     data object ExitPlayer : PlayerOverlayEffect
@@ -118,7 +128,7 @@ internal sealed interface PlayerOverlayEffect {
     data class SetPlaybackSpeed(val speed: Float) : PlayerOverlayEffect
     data class ChangeQuality(val qualityId: Int) : PlayerOverlayEffect
     data class JumpToSponsorSegment(val segmentUuid: String) : PlayerOverlayEffect
-    data class ActivateDanmakuSetting(val key: String) : PlayerOverlayEffect
+    data class ActivateDanmakuSetting(val key: String, val direction: Int = 0) : PlayerOverlayEffect
     data class SelectSubtitle(val key: String) : PlayerOverlayEffect
 }
 
@@ -126,7 +136,14 @@ internal class PlayerOverlayStateMachine {
     var uiState by mutableStateOf(PlayerOverlayUiState())
         private set
 
+    private var canceledSeekKeyCode = KeyEvent.KEYCODE_UNKNOWN
+    // A direction key can arrive before Compose has provided the newly opened panel's options.
+    private var firstPanelMove: Int? = null
+
     fun resetForNewVideo(onEffect: (PlayerOverlayEffect) -> Unit) {
+        firstPanelMove = null
+        if (uiState.isScrubbing) canceledSeekKeyCode = uiState.scrubKeyCode
+        if (uiState.isChangingQuality) onEffect(PlayerOverlayEffect.CancelQualityChange)
         if (uiState.simpleSeekState != null) {
             onEffect(PlayerOverlayEffect.ClearSeekPreview)
         }
@@ -134,6 +151,7 @@ internal class PlayerOverlayStateMachine {
     }
 
     fun onPlaybackPaused() {
+        if (uiState.overlayMode == PlayerOverlayMode.FullControls) return
         uiState = uiState.copy(
             overlayMode = PlayerOverlayMode.FullControls,
             fullControlsFocus = PlayerFullControlsFocus.Progress,
@@ -142,16 +160,18 @@ internal class PlayerOverlayStateMachine {
     }
 
     fun syncPanelOptions(panelOptions: List<PanelOption>) {
-        val selectedIndex = panelOptions.indexOfFirst { it.isSelected }.takeIf { it >= 0 }
-            ?: uiState.selectedPanelIndex.coerceIn(0, (panelOptions.lastIndex).coerceAtLeast(0))
+        if (uiState.activePanel == null) return
+        val selectedIndex = panelOptions.indexOfFirst { it.isEnabled && it.key == uiState.selectedPanelKey }
+            .takeIf { it >= 0 }
+            ?: panelOptions.indexOfFirst { it.isEnabled && it.isSelected }.takeIf { it >= 0 }
+            ?: panelOptions.indexOfFirst { it.isEnabled }
         uiState = uiState.copy(
-            fullControlsFocus = if (uiState.activePanel != null) {
-                PlayerFullControlsFocus.Actions
-            } else {
-                uiState.fullControlsFocus
-            },
             selectedPanelIndex = selectedIndex,
+            selectedPanelKey = panelOptions.getOrNull(selectedIndex)?.key,
         )
+        val pendingMove = firstPanelMove
+        firstPanelMove = null
+        if (pendingMove != null && pendingMove != 0) movePanel(pendingMove, panelOptions)
     }
 
     fun syncActions(actions: List<PlayerAction>) {
@@ -179,7 +199,9 @@ internal class PlayerOverlayStateMachine {
 
     fun hideOverlay(onEffect: (PlayerOverlayEffect) -> Unit) {
         clearPendingSeek()
+        cancelSeekScrub(onEffect)
         clearSeekPreview(onEffect)
+        closePanel(onEffect)
         uiState = uiState.copy(overlayMode = PlayerOverlayMode.Hidden)
     }
 
@@ -188,9 +210,15 @@ internal class PlayerOverlayStateMachine {
     }
 
     fun handleBack(onEffect: (PlayerOverlayEffect) -> Unit) {
+        clearPendingSeek()
         when {
+            uiState.isScrubbing -> {
+                cancelSeekScrub(onEffect)
+                registerInteraction()
+            }
+
             uiState.activePanel != null -> {
-                uiState = uiState.copy(activePanel = null)
+                closePanel(onEffect)
                 showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)
             }
 
@@ -238,14 +266,10 @@ internal class PlayerOverlayStateMachine {
         if (singlePress.isConsumed) {
             if (singlePress.shouldTrigger) {
                 when {
-                    isBackKey -> {
-                        clearPendingSeek()
-                        handleBack(onEffect)
-                    }
-
+                    isBackKey -> handleBack(onEffect)
+                    isConfirmKey && uiState.isScrubbing -> finishSeekScrub(onEffect)
                     isConfirmKey -> activateConfirmKey(actions, panelOptions, onEffect)
-                    isTogglePlaybackKey -> {
-                        clearPendingSeek()
+                    isTogglePlaybackKey && !uiState.isScrubbing -> {
                         showFullOverlay(PlayerFullControlsFocus.Progress, onEffect = onEffect)
                         onEffect(PlayerOverlayEffect.TogglePlayback)
                     }
@@ -254,93 +278,70 @@ internal class PlayerOverlayStateMachine {
             return true
         }
 
+        if (isSeekKey && event.keyCode == canceledSeekKeyCode) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                canceledSeekKeyCode = KeyEvent.KEYCODE_UNKNOWN
+                return true
+            }
+            if (event.repeatCount > 0) return true
+            canceledSeekKeyCode = KeyEvent.KEYCODE_UNKNOWN
+        }
         if (event.action == KeyEvent.ACTION_UP) {
-            return when {
-                isSeekKey && shouldHandleAsSeek -> {
-                    if (uiState.isScrubbing) {
-                        finishSeekScrub(onEffect)
-                    } else if (uiState.pendingSeekDirection != 0) {
-                        clearPendingSeek()
+            when {
+                isSeekKey && uiState.isScrubbing && event.keyCode == uiState.scrubKeyCode -> {
+                    if (event.isCanceled) cancelSeekScrub(onEffect) else finishSeekScrub(onEffect)
+                    return true
+                }
+
+                isSeekKey && event.keyCode == uiState.pendingSeekKeyCode -> {
+                    clearPendingSeek()
+                    if (!event.isCanceled) {
                         stepSeek(
                             deltaMs = if (isSeekLeft) -SEEK_INTERVAL_MS else SEEK_INTERVAL_MS,
                             playbackState = playbackState,
                             onEffect = onEffect,
                         )
                     }
-                    true
+                    return true
                 }
-
-                else -> false
             }
+            return isSeekKey && shouldHandleAsSeek
         }
 
         if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (uiState.isScrubbing) return isSeekKey || event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+
+        if (isSeekKey && shouldHandleAsSeek) {
+            if (event.repeatCount == 0) {
+                if (uiState.pendingSeekKeyCode == KeyEvent.KEYCODE_UNKNOWN) {
+                    beginPendingSeek(event.keyCode, if (isSeekLeft) -1 else 1)
+                }
+            } else if (event.keyCode == uiState.pendingSeekKeyCode) {
+                promotePendingSeekToScrub(playbackState, pauseForSeekScrub, onEffect)
+            }
+            return true
+        }
 
         return when (event.keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                when {
-                    uiState.activePanel != null -> {
-                        uiState = uiState.copy(activePanel = null)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                val direction = if (isDpadLeft) -1 else 1
+                when (uiState.activePanel) {
+                    PlayerAction.Danmaku -> {
+                        val option = panelOptions.getOrNull(uiState.selectedPanelIndex)
+                        if (event.repeatCount == 0 && option?.isEnabled == true && option.isAdjustable) {
+                            onEffect(PlayerOverlayEffect.ActivateDanmakuSetting(option.key, direction))
+                            registerInteraction()
+                        }
+                    }
+
+                    null -> moveAction(direction, actions.size)
+                    else -> if (isDpadLeft && event.repeatCount == 0) {
+                        closePanel(onEffect)
                         showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)
-                        true
+                    } else {
+                        Unit
                     }
-                    shouldHandleAsSeek -> {
-                        if (event.repeatCount > 0) {
-                            clearPendingSeek()
-                            startSeekScrub(playbackState, -1, pauseForSeekScrub, onEffect)
-                        } else {
-                            beginPendingSeek(event.keyCode, -1)
-                        }
-                        true
-                    }
-
-                    uiState.overlayMode == PlayerOverlayMode.FullControls -> {
-                        moveAction(-1, actions.size)
-                        true
-                    }
-
-                    else -> false
-                }
-            }
-
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                when {
-                    uiState.activePanel != null -> true
-                    shouldHandleAsSeek -> {
-                        if (event.repeatCount > 0) {
-                            clearPendingSeek()
-                            startSeekScrub(playbackState, 1, pauseForSeekScrub, onEffect)
-                        } else {
-                            beginPendingSeek(event.keyCode, 1)
-                        }
-                        true
-                    }
-
-                    uiState.overlayMode == PlayerOverlayMode.FullControls -> {
-                        moveAction(1, actions.size)
-                        true
-                    }
-
-                    else -> false
-                }
-            }
-
-            KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                if (event.repeatCount > 0) {
-                    clearPendingSeek()
-                    startSeekScrub(playbackState, -1, pauseForSeekScrub, onEffect)
-                } else {
-                    beginPendingSeek(event.keyCode, -1)
-                }
-                true
-            }
-
-            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                if (event.repeatCount > 0) {
-                    clearPendingSeek()
-                    startSeekScrub(playbackState, 1, pauseForSeekScrub, onEffect)
-                } else {
-                    beginPendingSeek(event.keyCode, 1)
                 }
                 true
             }
@@ -348,7 +349,7 @@ internal class PlayerOverlayStateMachine {
             KeyEvent.KEYCODE_DPAD_DOWN -> {
                 when {
                     uiState.overlayMode == PlayerOverlayMode.FullControls && uiState.activePanel != null -> {
-                        movePanel(1, panelOptions.size)
+                        movePanel(1, panelOptions)
                     }
 
                     uiState.overlayMode != PlayerOverlayMode.FullControls -> {
@@ -370,7 +371,7 @@ internal class PlayerOverlayStateMachine {
             KeyEvent.KEYCODE_DPAD_UP -> {
                 when {
                     uiState.overlayMode == PlayerOverlayMode.FullControls && uiState.activePanel != null -> {
-                        movePanel(-1, panelOptions.size)
+                        movePanel(-1, panelOptions)
                     }
 
                     uiState.overlayMode != PlayerOverlayMode.FullControls -> {
@@ -378,10 +379,7 @@ internal class PlayerOverlayStateMachine {
                     }
 
                     uiState.fullControlsFocus == PlayerFullControlsFocus.Progress && actions.isNotEmpty() -> {
-                        uiState = uiState.copy(
-                            fullControlsFocus = PlayerFullControlsFocus.Actions,
-                            interactionToken = uiState.interactionToken + 1,
-                        )
+                        showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)
                     }
 
                     else -> registerInteraction()
@@ -423,12 +421,18 @@ internal class PlayerOverlayStateMachine {
         pauseForSeekScrub: () -> Boolean,
         onEffect: (PlayerOverlayEffect) -> Unit,
     ) {
-        val direction = uiState.pendingSeekDirection
-        if (direction == 0 || uiState.pendingSeekKeyCode == KeyEvent.KEYCODE_UNKNOWN || uiState.isScrubbing) {
-            return
-        }
-        startSeekScrub(playbackState, direction, pauseForSeekScrub, onEffect)
-        clearPendingSeek()
+        val keyCode = uiState.pendingSeekKeyCode
+        val duration = playbackState.durationMs
+        if (keyCode == KeyEvent.KEYCODE_UNKNOWN || uiState.isScrubbing || duration <= 0L) return
+        val previewPosition = playbackState.positionMs.coerceIn(0L, duration)
+        uiState = uiState.copy(
+            isScrubbing = true,
+            scrubKeyCode = keyCode,
+            scrubDirection = uiState.pendingSeekDirection,
+            scrubPreviewPositionMs = previewPosition,
+            resumePlaybackAfterScrub = pauseForSeekScrub(),
+        )
+        showSeekPreview(previewPosition, onEffect)
     }
 
     fun tickScrubPreview(
@@ -463,8 +467,8 @@ internal class PlayerOverlayStateMachine {
         onEffect: (PlayerOverlayEffect) -> Unit,
     ) {
         clearPendingSeek()
+        closePanel(onEffect)
         uiState = uiState.copy(
-            activePanel = null,
             overlayMode = PlayerOverlayMode.FullControls,
             fullControlsFocus = PlayerFullControlsFocus.Progress,
             simpleSeekState = SimpleSeekState(targetPositionMs = targetPosition),
@@ -500,52 +504,31 @@ internal class PlayerOverlayStateMachine {
         onEffect(PlayerOverlayEffect.SeekBy(deltaMs))
     }
 
-    private fun startSeekScrub(
-        playbackState: PlayerPlaybackState,
-        direction: Int,
-        pauseForSeekScrub: () -> Boolean,
-        onEffect: (PlayerOverlayEffect) -> Unit,
-    ) {
-        val duration = playbackState.durationMs
-        if (duration <= 0L) return
-        var resumeAfterScrub = uiState.resumePlaybackAfterScrub
-        var previewPosition = uiState.scrubPreviewPositionMs
-        if (!uiState.isScrubbing) {
-            resumeAfterScrub = pauseForSeekScrub()
-            previewPosition = playbackState.positionMs.coerceIn(0L, duration)
-            uiState = uiState.copy(
-                resumePlaybackAfterScrub = resumeAfterScrub,
-                scrubPreviewPositionMs = previewPosition,
-            )
-            showSeekPreview(previewPosition, onEffect)
-        }
-        uiState = uiState.copy(
-            scrubDirection = direction,
-            isScrubbing = true,
-            scrubPreviewPositionMs = previewPosition,
-            resumePlaybackAfterScrub = resumeAfterScrub,
-        )
+    private fun cancelSeekScrub(onEffect: (PlayerOverlayEffect) -> Unit) {
+        if (!uiState.isScrubbing) return
+        val resumeAfterScrub = uiState.resumePlaybackAfterScrub
+        canceledSeekKeyCode = uiState.scrubKeyCode
+        clearScrubState()
+        clearSeekPreview(onEffect)
+        if (resumeAfterScrub) onEffect(PlayerOverlayEffect.ResumeAfterCanceledSeek)
     }
 
     private fun finishSeekScrub(onEffect: (PlayerOverlayEffect) -> Unit) {
-        val targetPosition = uiState.scrubPreviewPositionMs
-        val wasScrubbing = uiState.isScrubbing
+        val targetPosition = uiState.scrubPreviewPositionMs ?: return
         val resumeAfterScrub = uiState.resumePlaybackAfterScrub
+        clearScrubState()
+        onEffect(PlayerOverlayEffect.FinishSeekScrub(targetPosition, resumeAfterScrub))
+        showSeekPreview(targetPosition, onEffect)
+    }
+
+    private fun clearScrubState() {
         uiState = uiState.copy(
             isScrubbing = false,
+            scrubKeyCode = KeyEvent.KEYCODE_UNKNOWN,
             scrubDirection = 0,
             scrubPreviewPositionMs = null,
             resumePlaybackAfterScrub = false,
         )
-        if (wasScrubbing && targetPosition != null) {
-            onEffect(
-                PlayerOverlayEffect.FinishSeekScrub(
-                    targetPositionMs = targetPosition,
-                    resumePlaybackAfterScrub = resumeAfterScrub,
-                )
-            )
-            showSeekPreview(targetPosition, onEffect)
-        }
     }
 
     private fun moveAction(delta: Int, actionCount: Int) {
@@ -557,12 +540,54 @@ internal class PlayerOverlayStateMachine {
         )
     }
 
-    private fun movePanel(delta: Int, panelCount: Int) {
-        if (panelCount <= 0) return
+    private fun movePanel(delta: Int, panelOptions: List<PanelOption>) {
+        if (firstPanelMove != null) {
+            firstPanelMove = delta
+            return
+        }
+        val count = panelOptions.size
+        val start = uiState.selectedPanelIndex.takeIf { it in panelOptions.indices }
+            ?: if (delta > 0) count - 1 else 0
+        for (step in 1..count) {
+            val index = (start + step * delta + count) % count
+            val option = panelOptions[index]
+            if (option.isEnabled) {
+                uiState = uiState.copy(
+                    selectedPanelIndex = index,
+                    selectedPanelKey = option.key,
+                    interactionToken = uiState.interactionToken + 1,
+                )
+                return
+            }
+        }
+    }
+
+    private fun closePanel(onEffect: (PlayerOverlayEffect) -> Unit) {
+        if (uiState.activePanel == null) return
+        val wasChangingQuality = uiState.isChangingQuality
+        firstPanelMove = null
         uiState = uiState.copy(
-            selectedPanelIndex = (uiState.selectedPanelIndex + delta + panelCount) % panelCount,
-            interactionToken = uiState.interactionToken + 1,
+            activePanel = null,
+            selectedPanelIndex = -1,
+            selectedPanelKey = null,
+            isChangingQuality = false,
+            qualityError = null,
         )
+        if (wasChangingQuality) onEffect(PlayerOverlayEffect.CancelQualityChange)
+    }
+
+    fun completeQualityChange(error: String?) {
+        if (uiState.activePanel != PlayerAction.Quality || !uiState.isChangingQuality) return
+        uiState = uiState.copy(isChangingQuality = false, qualityError = error)
+        if (error == null) {
+            uiState = uiState.copy(
+                activePanel = null,
+                selectedPanelIndex = -1,
+                selectedPanelKey = null,
+                fullControlsFocus = PlayerFullControlsFocus.Actions,
+                interactionToken = uiState.interactionToken + 1,
+            )
+        }
     }
 
     private fun activateSelectedAction(
@@ -594,23 +619,17 @@ internal class PlayerOverlayStateMachine {
                 showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)
             }
 
-            PlayerAction.Danmaku -> {
-                uiState = uiState.copy(
-                    activePanel = action,
-                    fullControlsFocus = PlayerFullControlsFocus.Actions,
-                    selectedPanelIndex = 0,
-                    interactionToken = uiState.interactionToken + 1,
-                )
-            }
-
+            PlayerAction.Danmaku,
             PlayerAction.Speed,
             PlayerAction.Quality,
             PlayerAction.Subtitles,
             PlayerAction.SponsorNavigation -> {
+                firstPanelMove = 0
                 uiState = uiState.copy(
                     activePanel = action,
                     fullControlsFocus = PlayerFullControlsFocus.Actions,
-                    selectedPanelIndex = 0,
+                    selectedPanelIndex = -1,
+                    selectedPanelKey = null,
                     interactionToken = uiState.interactionToken + 1,
                 )
             }
@@ -622,24 +641,34 @@ internal class PlayerOverlayStateMachine {
         onEffect: (PlayerOverlayEffect) -> Unit,
     ) {
         val action = uiState.activePanel ?: return
-        val option = panelOptions.getOrNull(uiState.selectedPanelIndex) ?: return
+        val option = panelOptions.getOrNull(uiState.selectedPanelIndex)?.takeIf { it.isEnabled } ?: return
         when (action) {
             PlayerAction.Speed -> option.key.toFloatOrNull()?.let {
                 onEffect(PlayerOverlayEffect.SetPlaybackSpeed(it))
             }
 
-            PlayerAction.Quality -> option.key.toIntOrNull()?.let {
-                onEffect(PlayerOverlayEffect.ChangeQuality(it))
+            PlayerAction.Quality -> {
+                if (uiState.isChangingQuality) return
+                if (!option.isSelected) {
+                    val qualityId = option.key.toIntOrNull() ?: return
+                    uiState = uiState.copy(isChangingQuality = true, qualityError = null)
+                    onEffect(PlayerOverlayEffect.ChangeQuality(qualityId))
+                    return
+                }
             }
 
-            PlayerAction.Danmaku -> onEffect(PlayerOverlayEffect.ActivateDanmakuSetting(option.key))
+            PlayerAction.Danmaku -> if (!option.isAdjustable) {
+                onEffect(PlayerOverlayEffect.ActivateDanmakuSetting(option.key))
+            } else {
+                Unit
+            }
             PlayerAction.Subtitles -> onEffect(PlayerOverlayEffect.SelectSubtitle(option.key))
             PlayerAction.SponsorNavigation -> onEffect(PlayerOverlayEffect.JumpToSponsorSegment(option.key))
             PlayerAction.Comments,
             PlayerAction.Debug -> Unit
         }
         if (action != PlayerAction.Danmaku && action != PlayerAction.Subtitles) {
-            uiState = uiState.copy(activePanel = null)
+            closePanel(onEffect)
         }
         showFullOverlay(PlayerFullControlsFocus.Actions, onEffect = onEffect)
     }

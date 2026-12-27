@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.ExoPlaybackException
 import com.bbttvv.app.core.network.NetworkModule
 import com.bbttvv.app.core.player.BasePlayerViewModel
+import com.bbttvv.app.core.player.PlayerEngine
 import com.bbttvv.app.core.player.resolvePlayWhenReadyForAppVisibility
 import com.bbttvv.app.core.plugin.PluginManager
 import com.bbttvv.app.core.store.PlayerSettingsCache
@@ -128,10 +129,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         isCurrentPlayback = { bvid, cid ->
             playbackRuntime.bvid == bvid && playbackRuntime.cid == cid
         },
-        updateUiState = { transform -> _uiState.update(transform) },
-        switchPlaybackSource = { source, statusMessage ->
-            switchPlaybackSource(source = source, statusMessage = statusMessage)
-        },
+        switchPlaybackSource = ::switchPlaybackSource,
     )
     private val playbackEndController = PlaybackEndController(
         scope = viewModelScope,
@@ -144,6 +142,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         },
         currentUiState = { _uiState.value },
         currentPlaybackState = { _playbackState.value },
+        canAutoAdvance = { !isAppInBackground && !isPlaybackSuspendedForBackground && exoPlayer != null },
         updateUiState = { transform -> _uiState.update(transform) },
         finishPlaybackSession = { reason -> finishPlaybackSession(reason) },
         restartCurrentVideoFromBeginning = { restartCurrentVideoFromBeginning() },
@@ -476,6 +475,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         if (isAppInBackground) return
         isAppInBackground = true
         isPlaybackSuspendedForBackground = true
+        playbackEndController.cancelAutoNextPrompt()
         playerEngine?.pause()
         playbackHistoryReporter.flushDesktopHistory()
         playerPollingJob?.cancel()
@@ -504,6 +504,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         val currentPlayer = exoPlayer
         if (player == null || currentPlayer === player) {
             currentPlayer?.removeListener(playerListener)
+            playbackEndController.cancelAutoNextPrompt()
             subtitleController.setMedia("", 0L)
             playbackCdnFallbackJob?.cancel()
             playbackCdnFallbackJob = null
@@ -622,6 +623,17 @@ class PlayerViewModel : BasePlayerViewModel() {
             targetPositionMs.coerceAtLeast(0L)
         }
         engine.seekTo(target)
+        restorePlaybackAfterSeek(engine, resumePlayback)
+    }
+
+    @MainThread
+    fun resumeAfterCanceledSeek() {
+        ensureMainThread("resumeAfterCanceledSeek")
+        val engine = playerEngine ?: return
+        restorePlaybackAfterSeek(engine, resumePlayback = true)
+    }
+
+    private fun restorePlaybackAfterSeek(engine: PlayerEngine, resumePlayback: Boolean) {
         if (resumePlayback && !isAppInBackground) {
             isPlaybackSuspendedForBackground = false
         }
@@ -657,10 +669,15 @@ class PlayerViewModel : BasePlayerViewModel() {
     }
 
     @MainThread
-    fun changeQuality(qualityId: Int) {
+    fun changeQuality(qualityId: Int, onResult: (String?) -> Unit) {
         ensureMainThread("changeQuality")
         audioFallbackJob?.cancel()
-        playbackQualityController.changeQuality(qualityId)
+        playbackQualityController.changeQuality(qualityId, onResult)
+    }
+
+    @MainThread
+    fun cancelQualityChange() {
+        playbackQualityController.cancelPending()
     }
 
     @MainThread
@@ -861,6 +878,7 @@ class PlayerViewModel : BasePlayerViewModel() {
     }
 
     private fun requestExitPlayer(reason: String) {
+        playbackEndController.cancelAutoNextPrompt()
         if (!_events.tryEmit(PlayerEvent.ExitPlayer(reason))) {
             viewModelScope.launch {
                 _events.emit(PlayerEvent.ExitPlayer(reason))
@@ -880,10 +898,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         subtitleController.select(key)
     }
 
-    private fun switchPlaybackSource(
-        source: PlaybackSource,
-        statusMessage: String
-    ) {
+    private fun switchPlaybackSource(source: PlaybackSource) {
         ensureMainThread("switchPlaybackSource")
         val currentPosition = getPlayerCurrentPosition()
         val shouldPlay = playerEngine?.playWhenReady ?: true
@@ -899,8 +914,8 @@ class PlayerViewModel : BasePlayerViewModel() {
             it.withPlaybackSource(
                 source = source,
                 isLoading = false,
-                statusMessage = statusMessage
-            )
+                statusMessage = null,
+            ).copy(errorMessage = null)
         }
         refreshPlayerSnapshot()
     }
@@ -1205,6 +1220,7 @@ class PlayerViewModel : BasePlayerViewModel() {
         return PlayerPlaybackState(
             positionMs = player.currentPosition.coerceAtLeast(0L),
             durationMs = player.duration.takeIf { it > 0 } ?: _playbackState.value.durationMs,
+            bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
             isPlaying = player.isPlaying,
             playWhenReady = player.playWhenReady,
             isBuffering = player.playbackState == Player.STATE_BUFFERING,
@@ -1309,6 +1325,7 @@ class PlayerViewModel : BasePlayerViewModel() {
             PlayerPlaybackState(
                 positionMs = player.currentPosition.coerceAtLeast(0L),
                 durationMs = player.duration.takeIf { it > 0 } ?: _playbackState.value.durationMs,
+                bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0L),
                 isPlaying = player.isPlaying,
                 playWhenReady = player.playWhenReady,
                 isBuffering = player.playbackState == Player.STATE_BUFFERING,

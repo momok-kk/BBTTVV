@@ -71,7 +71,7 @@ internal fun BoxScope.PlayerOverlayHost(
             PlayerControlsScrim()
             PlayerTopStatusBadges(
                 uiState = uiState,
-                topRightBadges = topRightBadges,
+                topRightBadges = if (overlayUiState.activePanel == null) topRightBadges else emptyList(),
                 showOnlineCount = showOnlineCount,
                 showDebugOverlay = isDebugOverlayVisible,
             )
@@ -271,7 +271,8 @@ private fun BoxScope.PlayerControlsLayer(
                             bottom = PlayerLayoutTokens.seekPreviewBottomPadding,
                         )
                         .widthIn(max = 1080.dp)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
                 )
             }
 
@@ -306,6 +307,11 @@ private fun BoxScope.PlayerControlsLayer(
                         selectedIndex = overlayUiState.selectedPanelIndex,
                         optionFocusRequesters = panelFocusRequesters,
                         layout = panelLayout,
+                        message = when {
+                            activePanel != PlayerAction.Quality -> null
+                            overlayUiState.isChangingQuality -> "正在切换画质…"
+                            else -> overlayUiState.qualityError
+                        },
                     )
                 }
             }

@@ -181,6 +181,7 @@ internal fun panelTitleFor(action: PlayerAction?): String {
 
 internal fun handlePlayerOverlayEffect(
     effect: PlayerOverlayEffect,
+    overlayStateMachine: PlayerOverlayStateMachine,
     presentationState: PlayerOverlayPresentationState,
     viewModel: PlayerViewModel,
     context: Context,
@@ -193,6 +194,8 @@ internal fun handlePlayerOverlayEffect(
         PlayerOverlayEffect.ClearSeekPreview -> viewModel.clearSeekPreview()
         is PlayerOverlayEffect.RequestSeekPreview -> viewModel.requestSeekPreview(effect.targetPositionMs)
         PlayerOverlayEffect.TogglePlayback -> viewModel.togglePlayback()
+        PlayerOverlayEffect.ResumeAfterCanceledSeek -> viewModel.resumeAfterCanceledSeek()
+        PlayerOverlayEffect.CancelQualityChange -> viewModel.cancelQualityChange()
         is PlayerOverlayEffect.SeekBy -> viewModel.seekBy(effect.deltaMs)
         is PlayerOverlayEffect.FinishSeekScrub -> {
             viewModel.finishSeekScrub(
@@ -218,20 +221,22 @@ internal fun handlePlayerOverlayEffect(
 
         is PlayerOverlayEffect.ChangeQuality -> {
             presentationState.hideCommentsPanel()
-            viewModel.changeQuality(effect.qualityId)
+            viewModel.changeQuality(effect.qualityId) { error ->
+                overlayStateMachine.completeQualityChange(error)
+            }
         }
 
         is PlayerOverlayEffect.JumpToSponsorSegment -> {
             presentationState.hideCommentsPanel()
             viewModel.jumpToSponsorSegment(effect.segmentUuid)
         }
-
         is PlayerOverlayEffect.SelectSubtitle -> viewModel.selectSubtitle(effect.key)
 
         is PlayerOverlayEffect.ActivateDanmakuSetting -> {
             presentationState.hideCommentsPanel()
             handleDanmakuPanelAction(
                 key = effect.key,
+                direction = effect.direction,
                 currentSettings = presentationState.danmakuSettings,
                 onSettingsChanged = presentationState::updateDanmakuSettings,
                 viewModel = viewModel,
@@ -285,6 +290,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_OPACITY,
+            isAdjustable = true,
             label = "弹幕透明度",
             subtitle = "范围 20% 到 100%。",
             valueText = formatDanmakuOpacity(danmakuSettings.opacity),
@@ -292,6 +298,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_TEXT_SIZE,
+            isAdjustable = true,
             label = "弹幕字体大小",
             subtitle = "范围 40% 到 290%。",
             valueText = "${100 + (danmakuSettings.textSizeSp - 22) * 5}%",
@@ -299,6 +306,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_SPEED,
+            isAdjustable = true,
             label = "弹幕速度",
             subtitle = "数字越大越快。",
             valueText = danmakuSettings.speedLevel.toString(),
@@ -306,6 +314,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_AREA,
+            isAdjustable = true,
             label = "弹幕占屏比",
             subtitle = "控制弹幕可用的垂直区域。",
             valueText = formatDanmakuAreaRatio(danmakuSettings.areaRatio),
@@ -313,6 +322,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_STROKE_WIDTH,
+            isAdjustable = true,
             label = "弹幕文字描边粗细",
             subtitle = "0 会同时关闭描边。",
             valueText = danmakuSettings.strokeWidthPx.toString(),
@@ -327,6 +337,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_LANE_DENSITY,
+            isAdjustable = true,
             label = "轨道密度",
             subtitle = "稀疏更松，密集更紧。",
             valueText = formatDanmakuLaneDensity(danmakuSettings.laneDensity),
@@ -348,6 +359,7 @@ private fun buildDanmakuPanelOptions(
         ),
         PanelOption(
             key = DANMAKU_PANEL_AI_SHIELD_LEVEL,
+            isAdjustable = true,
             label = "智能云屏蔽等级",
             subtitle = "范围 1 到 10，越高越严格。",
             valueText = danmakuSettings.aiShieldLevel.toString(),
@@ -388,6 +400,7 @@ private fun buildDanmakuPanelOptions(
 
 private fun handleDanmakuPanelAction(
     key: String,
+    direction: Int,
     currentSettings: DanmakuSettings,
     onSettingsChanged: (DanmakuSettings) -> Unit,
     viewModel: PlayerViewModel,
@@ -401,23 +414,23 @@ private fun handleDanmakuPanelAction(
 
     val updatedSettings = when (key) {
         DANMAKU_PANEL_OPACITY -> currentSettings.copy(
-            opacity = nextTvOption(DANMAKU_OPACITY_VALUES, currentSettings.opacity)
+            opacity = adjustTvOption(DANMAKU_OPACITY_VALUES, currentSettings.opacity, direction)
         )
 
         DANMAKU_PANEL_TEXT_SIZE -> currentSettings.copy(
-            textSizeSp = nextTvOption(DANMAKU_TEXT_SIZE_VALUES, currentSettings.textSizeSp)
+            textSizeSp = adjustTvOption(DANMAKU_TEXT_SIZE_VALUES, currentSettings.textSizeSp, direction)
         )
 
         DANMAKU_PANEL_SPEED -> currentSettings.copy(
-            speedLevel = if (currentSettings.speedLevel >= 10) 1 else currentSettings.speedLevel + 1
+            speedLevel = (currentSettings.speedLevel + direction).coerceIn(1, 10)
         )
 
         DANMAKU_PANEL_AREA -> currentSettings.copy(
-            areaRatio = nextTvOption(DANMAKU_AREA_RATIO_VALUES, currentSettings.areaRatio)
+            areaRatio = adjustTvOption(DANMAKU_AREA_RATIO_VALUES, currentSettings.areaRatio, direction)
         )
 
         DANMAKU_PANEL_STROKE_WIDTH -> currentSettings.copy(
-            strokeWidthPx = nextTvOption(DANMAKU_STROKE_WIDTH_VALUES, currentSettings.strokeWidthPx)
+            strokeWidthPx = adjustTvOption(DANMAKU_STROKE_WIDTH_VALUES, currentSettings.strokeWidthPx, direction)
         )
 
         DANMAKU_PANEL_FONT_WEIGHT -> currentSettings.copy(
@@ -425,7 +438,7 @@ private fun handleDanmakuPanelAction(
         )
 
         DANMAKU_PANEL_LANE_DENSITY -> currentSettings.copy(
-            laneDensity = nextTvOption(DanmakuLaneDensityPreset.entries, currentSettings.laneDensity)
+            laneDensity = adjustTvOption(DanmakuLaneDensityPreset.entries, currentSettings.laneDensity, direction)
         )
 
         DANMAKU_PANEL_FOLLOW_BILI_SHIELD -> currentSettings.copy(
@@ -437,7 +450,7 @@ private fun handleDanmakuPanelAction(
         )
 
         DANMAKU_PANEL_AI_SHIELD_LEVEL -> currentSettings.copy(
-            aiShieldLevel = if (currentSettings.aiShieldLevel >= 10) 1 else currentSettings.aiShieldLevel + 1
+            aiShieldLevel = (currentSettings.aiShieldLevel + direction).coerceIn(1, 10)
         )
 
         DANMAKU_PANEL_ALLOW_SCROLL -> currentSettings.copy(
@@ -463,10 +476,17 @@ private fun handleDanmakuPanelAction(
         else -> return
     }
 
+    if (updatedSettings == currentSettings) return
     onSettingsChanged(updatedSettings)
     scope.launch {
         DanmakuSettingsStore.updateSettings(context) { updatedSettings }
     }
+}
+
+private fun <T> adjustTvOption(options: List<T>, current: T, direction: Int): T {
+    val index = options.indexOf(current)
+    if (index < 0) return if (direction < 0) options.last() else options.first()
+    return options[(index + direction).coerceIn(options.indices)]
 }
 
 private fun onOff(value: Boolean): String = if (value) "开" else "关"

@@ -8,6 +8,8 @@ import com.bbttvv.app.data.model.response.RelatedVideo
 import com.bbttvv.app.data.repository.VideoDetailRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 internal data class PlaybackEndSessionSnapshot(
@@ -24,11 +26,16 @@ internal class PlaybackEndController(
     private val currentSession: () -> PlaybackEndSessionSnapshot,
     private val currentUiState: () -> PlayerUiState,
     private val currentPlaybackState: () -> PlayerPlaybackState,
+    private val canAutoAdvance: () -> Boolean,
     private val updateUiState: ((PlayerUiState) -> PlayerUiState) -> Unit,
     private val finishPlaybackSession: (String) -> Unit,
     private val restartCurrentVideoFromBeginning: () -> Unit,
     private val loadVideo: (bvid: String, aid: Long, cid: Long, force: Boolean) -> Unit,
     private val requestExitPlayer: (String) -> Unit,
+    private val resolvePlaybackEndAction: () -> SettingsManager.PlayerPlaybackEndAction = {
+        NetworkModule.appContext?.let(SettingsManager::getPlayerPlaybackEndActionSync)
+            ?: SettingsManager.PlayerPlaybackEndAction.NONE
+    },
 ) {
     private var relatedVideosJob: Job? = null
     private var handledSessionKey: String? = null
@@ -49,6 +56,7 @@ internal class PlaybackEndController(
         finishPlaybackSession("ended")
 
         val action = resolvePlaybackEndAction()
+        if (action == SettingsManager.PlayerPlaybackEndAction.AUTO_NEXT && !canAutoAdvance()) return
         val state = currentUiState()
         if (
             action == SettingsManager.PlayerPlaybackEndAction.AUTO_NEXT &&
@@ -81,6 +89,8 @@ internal class PlaybackEndController(
     @MainThread
     fun cancelAutoNextPrompt() {
         ensureMainThread("PlaybackEndController.cancelAutoNextPrompt")
+        relatedVideosJob?.cancel()
+        relatedVideosJob = null
         pendingAutoNextTarget = null
         updateUiState { state ->
             if (state.autoNextPrompt == null) state else state.copy(autoNextPrompt = null)
@@ -90,6 +100,7 @@ internal class PlaybackEndController(
     @MainThread
     fun confirmAutoNextPrompt(promptId: Long) {
         ensureMainThread("PlaybackEndController.confirmAutoNextPrompt")
+        if (!canAutoAdvance()) return
         val prompt = currentUiState().autoNextPrompt ?: return
         if (prompt.id != promptId) return
         val target = pendingAutoNextTarget ?: return
@@ -101,8 +112,7 @@ internal class PlaybackEndController(
     @MainThread
     fun prefetchRelatedVideosForAutoNextIfNeeded(bvid: String) {
         ensureMainThread("PlaybackEndController.prefetchRelatedVideosForAutoNextIfNeeded")
-        val appContext = NetworkModule.appContext ?: return
-        if (SettingsManager.getPlayerPlaybackEndActionSync(appContext) != SettingsManager.PlayerPlaybackEndAction.AUTO_NEXT) {
+        if (resolvePlaybackEndAction() != SettingsManager.PlayerPlaybackEndAction.AUTO_NEXT) {
             return
         }
         if (bvid.isBlank() || hasNextPageTarget(currentUiState())) return
@@ -182,6 +192,7 @@ internal class PlaybackEndController(
         relatedVideosJob = scope.launch {
             val relatedVideos = loadRelatedVideosForAutoNext(bvid)
             if (
+                !canAutoAdvance() ||
                 currentSession().sessionKey != sessionKey ||
                 currentPlaybackState().playerState != Player.STATE_ENDED ||
                 handledSessionKey != sessionKey
@@ -209,6 +220,7 @@ internal class PlaybackEndController(
             return cached
         }
         val relatedVideos = VideoDetailRepository.getRelatedVideos(cacheKey)
+        currentCoroutineContext().ensureActive()
         updateRelatedVideosForCurrentSession(cacheKey, relatedVideos)
         return relatedVideos
     }
@@ -223,10 +235,5 @@ internal class PlaybackEndController(
 
     private fun hasNextPageTarget(state: PlayerUiState): Boolean {
         return state.pages.getOrNull(state.currentPageIndex + 1)?.cid?.let { it > 0L } == true
-    }
-
-    private fun resolvePlaybackEndAction(): SettingsManager.PlayerPlaybackEndAction {
-        val appContext = NetworkModule.appContext ?: return SettingsManager.PlayerPlaybackEndAction.NONE
-        return SettingsManager.getPlayerPlaybackEndActionSync(appContext)
     }
 }

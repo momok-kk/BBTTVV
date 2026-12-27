@@ -281,8 +281,8 @@ internal fun PlayerScreenEffectHost(
         }
     }
 
-    LaunchedEffect(playbackState.isPlaying) {
-        if (!playbackState.isPlaying) {
+    LaunchedEffect(playbackState.isPlaybackActive) {
+        if (!playbackState.isPlaybackActive) {
             overlayStateMachine.onPlaybackPaused()
         }
     }
@@ -292,10 +292,12 @@ internal fun PlayerScreenEffectHost(
             .distinctUntilChanged()
             .collectLatest { statusMessage ->
                 if (statusMessage.isBlank()) return@collectLatest
-                overlayStateMachine.showFullOverlay(
-                    focus = PlayerFullControlsFocus.Progress,
-                    onEffect = args.latestHandleOverlayEffect.value,
-                )
+                if (overlayStateMachine.uiState.overlayMode == PlayerOverlayMode.Hidden) {
+                    overlayStateMachine.showFullOverlay(
+                        focus = PlayerFullControlsFocus.Progress,
+                        onEffect = args.latestHandleOverlayEffect.value,
+                    )
+                }
                 delay(1800L)
                 viewModel.clearStatusMessage()
             }
@@ -440,7 +442,7 @@ internal fun resolvePlayerFocusIntent(
             PlayerFocusIntent.FocusCommentsPanel
         }
 
-        overlayUiState.activePanel != null -> {
+        overlayUiState.activePanel != null && overlayUiState.selectedPanelIndex >= 0 -> {
             PlayerFocusIntent.FocusPanelOption(overlayUiState.selectedPanelIndex)
         }
 

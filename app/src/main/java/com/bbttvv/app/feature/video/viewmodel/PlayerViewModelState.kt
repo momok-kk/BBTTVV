@@ -50,7 +50,8 @@ data class PlayerPlaybackState(
     val isBuffering: Boolean = false,
     val playerState: Int = Player.STATE_IDLE,
     val positionMs: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
 ) {
     val isPlaybackActive: Boolean
         get() = playWhenReady && playerState != Player.STATE_IDLE && playerState != Player.STATE_ENDED
