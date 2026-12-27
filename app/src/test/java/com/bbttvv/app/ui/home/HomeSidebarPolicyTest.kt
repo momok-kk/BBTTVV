@@ -11,17 +11,18 @@ class HomeSidebarPolicyTest {
         listOf(RECOMMEND, POPULAR).forEach {
             assertTrue(HomeSidebarPolicy.hasTopHeader(true, it))
         }
-        listOf(SEARCH, TODAY_WATCH, LIVE, DYNAMIC, WATCH_LATER, PROFILE).forEach {
+        listOf(SEARCH, TODAY_WATCH, CINEMA, LIVE, DYNAMIC, WATCH_LATER, PROFILE).forEach {
             assertFalse(HomeSidebarPolicy.hasTopHeader(true, it))
             assertTrue(HomeSidebarPolicy.hasTopHeader(false, it))
         }
     }
     @Test fun `grouping preserves module order and original content identities`() {
         val visible = AppTopLevelTab.resolveVisibleTabs(true, true)
-        assertEquals(listOf(SEARCH, RECOMMEND, TODAY_WATCH, LIVE, DYNAMIC, WATCH_LATER, PROFILE), HomeSidebarPolicy.sidebarTabs(visible))
+        assertEquals(listOf(SEARCH, RECOMMEND, TODAY_WATCH, CINEMA, LIVE, DYNAMIC, WATCH_LATER, PROFILE), HomeSidebarPolicy.sidebarTabs(visible))
         assertEquals(listOf(RECOMMEND, POPULAR), HomeSidebarPolicy.columns(visible, POPULAR))
         assertEquals(TODAY_WATCH, HomeSidebarPolicy.selectedModule(TODAY_WATCH))
         assertEquals(listOf(LIVE), HomeSidebarPolicy.columns(visible, LIVE))
+        assertEquals(listOf(CINEMA), HomeSidebarPolicy.columns(visible, CINEMA))
     }
 
     @Test fun `custom navigation flags independently control sidebar entries without duplicates`() {

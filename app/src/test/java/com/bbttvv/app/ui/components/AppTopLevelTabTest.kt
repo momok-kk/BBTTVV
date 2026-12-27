@@ -10,14 +10,15 @@ class AppTopLevelTabTest {
     fun `custom layout retains user order and gates plugin tab`() {
         val layout = "PROFILE,TODAY_WATCH,SEARCH,SEARCH,obsolete,RECOMMEND"
         val expected = listOf(AppTopLevelTab.PROFILE, AppTopLevelTab.SEARCH, AppTopLevelTab.RECOMMEND)
-        assertEquals(expected, AppTopLevelTab.resolveVisibleTabs(false, savedLayout = layout))
+        // Legacy name layouts predate CINEMA, which is appended last and visible by default.
+        assertEquals(expected + AppTopLevelTab.CINEMA, AppTopLevelTab.resolveVisibleTabs(false, savedLayout = layout))
         assertEquals(AppTopLevelTab.TODAY_WATCH, AppTopLevelTab.resolveVisibleTabs(true, savedLayout = layout)[1])
     }
 
     @Test
     fun `invalid layout preserves home and settings access`() {
         assertEquals(
-            listOf(AppTopLevelTab.RECOMMEND, AppTopLevelTab.PROFILE),
+            listOf(AppTopLevelTab.RECOMMEND, AppTopLevelTab.CINEMA, AppTopLevelTab.PROFILE),
             AppTopLevelTab.resolveVisibleTabs(false, savedLayout = ""),
         )
     }
@@ -31,6 +32,7 @@ class AppTopLevelTabTest {
                 AppTopLevelTab.RECOMMEND,
                 AppTopLevelTab.TODAY_WATCH,
                 AppTopLevelTab.POPULAR,
+                AppTopLevelTab.CINEMA,
                 AppTopLevelTab.LIVE,
                 AppTopLevelTab.DYNAMIC,
                 AppTopLevelTab.WATCH_LATER,
@@ -67,6 +69,7 @@ class AppTopLevelTabTest {
                 AppTopLevelTab.RECOMMEND,
                 AppTopLevelTab.TODAY_WATCH,
                 AppTopLevelTab.POPULAR,
+                AppTopLevelTab.CINEMA,
                 AppTopLevelTab.LIVE,
                 AppTopLevelTab.DYNAMIC,
                 AppTopLevelTab.PROFILE,

@@ -192,6 +192,7 @@ private object HomeFocusRules {
         ),
         AppTopLevelTab.TODAY_WATCH to contentTabsRule(),
         AppTopLevelTab.POPULAR to contentTabsRule(),
+        AppTopLevelTab.CINEMA to contentTabsRule(),
         AppTopLevelTab.LIVE to contentTabsRule(),
         AppTopLevelTab.DYNAMIC to HomeFocusRule(
             entryPriority = listOf(

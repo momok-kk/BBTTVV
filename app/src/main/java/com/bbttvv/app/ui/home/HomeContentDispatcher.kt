@@ -404,6 +404,22 @@ private fun HomeTabContent(
             }
         }
 
+        AppTopLevelTab.CINEMA -> {
+            TabViewModelScope(tab, viewModel) {
+                CinemaScreen(
+                    onVideoClick = onVideoClick,
+                    onContentRowFocused = focusCoordinator::onContentRowFocused,
+                    focusCoordinator = focusCoordinator,
+                    videoCardRecycledViewPool = recyclerPools.videoCardPool,
+                    gridColumnCount = 4,
+                    focusState = tabGridFocusStates.stateFor(AppTopLevelTab.CINEMA),
+                    topBarHeightPx = topBarHeightPx,
+                    collapseHeaderEnabled = collapseHeaderEnabled,
+                    collapsingHeaderState = collapsingHeaderState
+                )
+            }
+        }
+
         AppTopLevelTab.LIVE -> {
             LiveScreen(
                 onLiveClick = { roomId, key -> onLiveClick(tab, roomId, key) },

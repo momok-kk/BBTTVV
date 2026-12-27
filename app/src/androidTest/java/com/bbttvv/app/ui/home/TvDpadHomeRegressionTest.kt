@@ -368,7 +368,7 @@ private class TvDpadRobot(
     }
 
     private companion object {
-        private val TopTabLabels = setOf("搜索", "推荐", "推荐单", "热门", "直播", "动态", "稍后再看", "我的")
+        private val TopTabLabels = setOf("搜索", "推荐", "推荐单", "热门", "影院", "直播", "动态", "稍后再看", "我的")
         private val ProfileMenuLabels = setOf(
             "历史记录",
             "我的收藏",
