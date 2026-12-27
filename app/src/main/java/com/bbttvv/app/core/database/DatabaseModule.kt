@@ -11,15 +11,14 @@ object DatabaseModule {
     // 这样谁想用数据库，谁就必须提供 Context，确保安全
     fun getDatabase(context: Context): AppDatabase {
         return database ?: synchronized(this) {
-            val instance = Room.databaseBuilder(
+            database ?: Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 AppDatabase.DATABASE_NAME
             )
                 .addMigrations(*AppDatabaseMigrations.ALL)
                 .build()
-            database = instance
-            instance
+                .also { database = it }
         }
     }
 }
