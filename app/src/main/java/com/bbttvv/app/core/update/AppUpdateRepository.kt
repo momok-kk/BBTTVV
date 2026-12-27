@@ -23,13 +23,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import okhttp3.Request
 import okhttp3.OkHttpClient
 
-private const val GITHUB_VERSION_PROPERTIES_URL =
-    "https://raw.githubusercontent.com/momok-kk/BBTTVV/main/version.properties"
-private const val GITHUB_LATEST_DOWNLOAD_URL =
-    "https://github.com/momok-kk/BBTTVV/releases/latest/download"
+private const val GITHUB_RELEASE_URL = "https://api.github.com/repos/momok-kk/BBTTVV/releases/latest"
+private const val GITHUB_LATEST_PAGE_URL = "https://github.com/momok-kk/BBTTVV/releases/latest"
+private const val GITHUB_TAGGED_SOURCE_URL = "https://raw.githubusercontent.com/momok-kk/BBTTVV"
+private const val GITHUB_RELEASE_DOWNLOAD_URL = "https://github.com/momok-kk/BBTTVV/releases/download"
+private val updateJson = Json { ignoreUnknownKeys = true }
+private val releaseTagPattern = Regex("v[0-9]+\\.[0-9]+(?:\\.[0-9]+)?")
+private val sha256Pattern = Regex("[0-9a-fA-F]{64}")
 private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
 private val updateDownloadMutex = Mutex()
 
@@ -39,6 +44,7 @@ data class AvailableAppUpdate(
     val releaseNotes: String,
     val downloadUrl: String,
     val sha256: String?,
+    val versionCode: Long,
 )
 
 sealed interface AppUpdateCheckResult {
@@ -72,32 +78,8 @@ class AppUpdateRepository(
     private val httpClient: OkHttpClient = updateHttpClient,
 ) {
     suspend fun checkLatest(): AppUpdateCheckResult = withContext(Dispatchers.IO) {
-        val publishedVersion = httpClient.newCall(
-            Request.Builder()
-                .url(GITHUB_VERSION_PROPERTIES_URL)
-                .header("User-Agent", "BBTTVV-update-checker")
-                .build()
-        ).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IllegalStateException(resolveGithubHttpError(response.code, response.body.string()))
-            }
-            val body = response.body.string()
-            parsePublishedVersionProperties(body)
-        }
         val currentVersion = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
-        if (publishedVersion.versionCode <= packageVersionCode(currentVersion)) {
-            return@withContext AppUpdateCheckResult.UpToDate
-        }
-        val abi = Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "armeabi-v7a" }
-            ?: return@withContext AppUpdateCheckResult.NoCompatibleApk
-        AppUpdateCheckResult.UpdateAvailable(
-            AvailableAppUpdate(
-                versionName = publishedVersion.versionName,
-                releaseNotes = "",
-                downloadUrl = "$GITHUB_LATEST_DOWNLOAD_URL/BBTTVV-${publishedVersion.versionName}-$abi.apk",
-                sha256 = null,
-            )
-        )
+        fetchPublishedUpdate(httpClient, packageVersionCode(currentVersion), Build.SUPPORTED_ABIS)
     }
 
     internal suspend fun downloadAndVerify(
@@ -119,7 +101,7 @@ class AppUpdateRepository(
                     if (update.sha256 != null && sha256(temporary) != update.sha256.lowercase()) {
                         return@withLock AppUpdateDownloadResult.Rejected("更新包校验失败，请稍后重试")
                     }
-                    when (val verification = verifyApk(temporary)) {
+                    when (val verification = verifyApk(temporary, update.versionCode)) {
                         is ApkVerification.Accepted -> {
                             currentCoroutineContext().ensureActive()
                             target.delete()
@@ -166,27 +148,105 @@ class AppUpdateRepository(
         }
     }
 
-    private fun verifyApk(apk: File): ApkVerification {
+    private fun verifyApk(apk: File, expectedVersionCode: Long): ApkVerification {
+        val signingFlags = apkSigningFlags(Build.VERSION.SDK_INT)
         val archive = appContext.packageManager.getPackageArchiveInfo(
             apk.absolutePath,
-            PackageManager.GET_SIGNING_CERTIFICATES,
+            signingFlags,
         ) ?: return ApkVerification.Rejected("更新包无效")
         if (archive.packageName != appContext.packageName) {
             return ApkVerification.Rejected("更新包的应用包名不匹配")
         }
         val current = appContext.packageManager.getPackageInfo(
             appContext.packageName,
-            PackageManager.GET_SIGNING_CERTIFICATES,
+            signingFlags,
         )
         if (packageVersionCode(archive) <= packageVersionCode(current)) {
             return ApkVerification.Rejected("该更新包不是更高版本")
         }
-        if (certificateDigests(archive) != certificateDigests(current)) {
+        if (packageVersionCode(archive) != expectedVersionCode) {
+            return ApkVerification.Rejected("更新包版本与发布信息不一致")
+        }
+        if (!matchesApkSigners(certificateDigests(current), certificateDigests(archive))) {
             return ApkVerification.Rejected("更新包签名与当前应用不一致")
         }
         return ApkVerification.Accepted(archive.versionName.orEmpty())
     }
 }
+
+internal fun fetchPublishedUpdate(
+    httpClient: OkHttpClient,
+    installedVersionCode: Long,
+    abis: Array<String>,
+): AppUpdateCheckResult {
+    val release = httpClient.readLatestRelease()
+    val tag = release?.tag ?: httpClient.readLatestReleaseTag()
+    if (!releaseTagPattern.matches(tag) || release?.draft == true || release?.prerelease == true) {
+        error("GitHub 发布版本无效")
+    }
+    val publishedVersion = httpClient.newCall(updateRequest("$GITHUB_TAGGED_SOURCE_URL/$tag/version.properties"))
+        .execute().use { response ->
+            val body = response.body.string()
+            if (!response.isSuccessful) error(resolveGithubHttpError(response.code, body))
+            parsePublishedVersionProperties(body)
+        }
+
+    if (publishedVersion.versionCode <= installedVersionCode) return AppUpdateCheckResult.UpToDate
+
+    val availableRelease = release ?: GithubRelease(
+        tag = tag,
+        assets = listOfNotNull(httpClient.probeTaggedApk(tag, publishedVersion.versionName, abis)),
+    )
+    return resolvePublishedUpdate(availableRelease, publishedVersion, installedVersionCode, abis)
+}
+
+private fun OkHttpClient.readLatestRelease(): GithubRelease? = newCall(
+    updateRequest(GITHUB_RELEASE_URL, accept = "application/vnd.github+json")
+).execute().use { response ->
+    // GitHub's anonymous API can be rate-limited when many users share an IP.
+    if (response.code == 403 || response.code == 429) return@use null
+    val body = response.body.string()
+    if (!response.isSuccessful) error(resolveGithubHttpError(response.code, body))
+    updateJson.decodeFromString<GithubRelease>(body)
+}
+
+private fun OkHttpClient.readLatestReleaseTag(): String = newCall(updateRequest(GITHUB_LATEST_PAGE_URL))
+    .execute().use { response ->
+        if (!response.isSuccessful) error(resolveGithubHttpError(response.code, null))
+        val url = response.request.url
+        val path = url.pathSegments
+        if (url.scheme != "https" || url.host != "github.com" || path.size != 5 ||
+            path.take(4) != listOf("momok-kk", "BBTTVV", "releases", "tag")
+        ) {
+            error("GitHub 未返回已发布的版本标签")
+        }
+        path.last()
+    }
+
+private fun OkHttpClient.probeTaggedApk(tag: String, versionName: String, abis: Array<String>): GithubReleaseAsset? {
+    for (abi in supportedReleaseAbis(abis)) {
+        val name = "BBTTVV-$versionName-$abi.apk"
+        val url = "$GITHUB_RELEASE_DOWNLOAD_URL/$tag/$name"
+        val size = newCall(updateRequest(url).newBuilder().head().build()).execute().use { response ->
+            if (response.isSuccessful) {
+                response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+            } else if (response.code == 404 || response.code == 410) {
+                null
+            } else {
+                error(resolveGithubHttpError(response.code, null))
+            }
+        }
+        if (size != null) return GithubReleaseAsset(name = name, downloadUrl = url, size = size)
+    }
+    return null
+}
+
+private fun updateRequest(url: String, accept: String? = null): Request =
+    Request.Builder()
+        .url(url)
+        .header("User-Agent", "BBTTVV-update-checker")
+        .apply { if (accept != null) header("Accept", accept) }
+        .build()
 
 internal fun copyUpdateApk(
     input: InputStream,
@@ -237,7 +297,7 @@ internal data class PublishedVersion(
 
 internal fun parsePublishedVersionProperties(body: String): PublishedVersion {
     val properties = Properties().apply { load(body.byteInputStream()) }
-    val versionCode = properties.getProperty("versionCode")?.trim()?.toLongOrNull()
+    val versionCode = properties.getProperty("versionCode")?.trim()?.toLongOrNull()?.takeIf { it > 0 }
         ?: error("GitHub 版本清单缺少有效的 versionCode")
     val versionName = properties.getProperty("versionName")?.trim()
         ?.takeIf { it.matches(Regex("\\d+\\.\\d+")) }
@@ -245,10 +305,45 @@ internal fun parsePublishedVersionProperties(body: String): PublishedVersion {
     return PublishedVersion(versionCode = versionCode, versionName = versionName)
 }
 
+internal fun resolvePublishedUpdate(
+    release: GithubRelease,
+    publishedVersion: PublishedVersion,
+    installedVersionCode: Long,
+    supportedAbis: Array<String>,
+): AppUpdateCheckResult {
+    if (publishedVersion.versionCode <= installedVersionCode) return AppUpdateCheckResult.UpToDate
+
+    val compatibleFileNames = supportedAbis.map { "BBTTVV-${publishedVersion.versionName}-$it.apk" }.toSet()
+    val asset = selectCompatibleApk(
+        assets = release.assets.filter { candidate ->
+            candidate.state == "uploaded" &&
+                candidate.size > 0 &&
+                candidate.name in compatibleFileNames &&
+                candidate.downloadUrl == "$GITHUB_RELEASE_DOWNLOAD_URL/${release.tag}/${candidate.name}"
+        },
+        supportedAbis = supportedAbis,
+    ) ?: return AppUpdateCheckResult.NoCompatibleApk
+    val checksum = asset.digest?.removePrefix("sha256:")
+    if (asset.digest != null && (checksum == asset.digest || !sha256Pattern.matches(checksum.orEmpty()))) {
+        error("GitHub 更新包摘要无效")
+    }
+    return AppUpdateCheckResult.UpdateAvailable(
+        AvailableAppUpdate(
+            versionName = publishedVersion.versionName,
+            releaseNotes = release.body.orEmpty(),
+            downloadUrl = asset.downloadUrl,
+            sha256 = checksum,
+            versionCode = publishedVersion.versionCode,
+        )
+    )
+}
+
 private fun resolveGithubHttpError(statusCode: Int, body: String?): String {
     val message = body
-        ?.substringAfter("\"message\":\"")
+        ?.substringAfter("\"message\"", missingDelimiterValue = "")
+        ?.substringAfter('"', missingDelimiterValue = "")
         ?.substringBefore('"')
+        ?.take(160)
         ?.takeIf { it.isNotBlank() }
     return buildString {
         append("GitHub 请求失败（HTTP $statusCode）")
@@ -271,6 +366,13 @@ private sealed interface ApkVerification {
 @Suppress("DEPRECATION")
 private fun packageVersionCode(packageInfo: PackageInfo): Long =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) packageInfo.longVersionCode else packageInfo.versionCode.toLong()
+
+@Suppress("DEPRECATION")
+internal fun apkSigningFlags(sdkInt: Int): Int =
+    if (sdkInt >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+
+internal fun matchesApkSigners(installed: Set<String>, archive: Set<String>): Boolean =
+    installed.isNotEmpty() && installed == archive
 
 @Suppress("DEPRECATION")
 private fun certificateDigests(packageInfo: PackageInfo): Set<String> {
@@ -297,15 +399,29 @@ private fun sha256(bytes: ByteArray): String =
     MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { byte -> "%02x".format(byte) }
 
 @Serializable
+internal data class GithubRelease(
+    @SerialName("tag_name") val tag: String,
+    val body: String? = null,
+    val draft: Boolean = false,
+    val prerelease: Boolean = false,
+    val assets: List<GithubReleaseAsset> = emptyList(),
+)
+
+@Serializable
 internal data class GithubReleaseAsset(
     val name: String,
     val digest: String? = null,
     @SerialName("browser_download_url") val downloadUrl: String,
+    val state: String = "uploaded",
+    val size: Long = 0,
 )
 
 internal fun selectCompatibleApk(
     assets: List<GithubReleaseAsset>,
     supportedAbis: Array<String>,
-): GithubReleaseAsset? = supportedAbis
+): GithubReleaseAsset? = supportedReleaseAbis(supportedAbis)
     .mapNotNull { abi -> assets.firstOrNull { asset -> asset.name.endsWith("-$abi.apk", ignoreCase = true) } }
     .firstOrNull()
+
+private fun supportedReleaseAbis(abis: Array<String>): List<String> =
+    abis.filter { it == "arm64-v8a" || it == "armeabi-v7a" }
