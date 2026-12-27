@@ -88,6 +88,46 @@ class BoundedRangeReaderTest {
     }
 
     @Test
+    fun boundedReadPastFileEndStopsWithoutOpeningAnEmptyWindow() {
+        val cdn = FakeCdn()
+        val reader = cdn.reader(windowBytes = 1_024)
+        assertEquals(2_048L, reader.open(9_500L, 2_048L))
+        assertArrayEquals(data.copyOfRange(9_500, 10_000), readAll(reader))
+        assertEquals(listOf(9_500L to 1_024L), cdn.windows)
+    }
+
+    @Test
+    fun laterWindowCanReportFileEndOnAnExactBoundary() {
+        var cursor = 0L
+        var windowEnd = 0L
+        val windows = mutableListOf<Long>()
+        val reader = BoundedRangeReader(
+            windowBytes = 5_000,
+            openWindow = { position, length ->
+                windows += position
+                cursor = position
+                windowEnd = position + length
+                data.size.toLong().takeIf { position > 0L }
+            },
+            readWindow = { buffer, offset, length ->
+                val count = minOf(length.toLong(), windowEnd - cursor).toInt()
+                if (count == 0) {
+                    BoundedRangeReader.END_OF_INPUT
+                } else {
+                    System.arraycopy(data, cursor.toInt(), buffer, offset, count)
+                    cursor += count
+                    count
+                }
+            },
+            closeWindow = {},
+        )
+
+        assertEquals(BoundedRangeReader.LENGTH_UNSET, reader.open(0L, BoundedRangeReader.LENGTH_UNSET))
+        assertArrayEquals(data, readAll(reader))
+        assertEquals(listOf(0L, 5_000L), windows)
+    }
+
+    @Test
     fun unknownTotalStopsWhenWindowComesBackShort() {
         val cdn = FakeCdn(reportTotal = false)
         val reader = cdn.reader(windowBytes = 4_000)
