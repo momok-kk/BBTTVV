@@ -435,11 +435,18 @@ fun TvSettingsList(
         }
     }
 
-    LaunchedEffect(context, cacheRefreshTick) {
+    var lastMeasuredCacheTick by remember(context) { mutableIntStateOf(-1) }
+    val showsCacheSettings = selectedCategory == null || selectedCategory == SettingsCategory.SYSTEM
+    LaunchedEffect(context, showsCacheSettings, cacheRefreshTick) {
+        if (!showsCacheSettings || lastMeasuredCacheTick == cacheRefreshTick) return@LaunchedEffect
         cacheSize = "\u8BA1\u7B97\u4E2D..."
-        cacheSize = runCatching {
-            CacheUtils.getTotalCacheSize(context.applicationContext)
-        }.getOrElse {
+        cacheSize = try {
+            CacheUtils.getTotalCacheSize(context.applicationContext).also {
+                lastMeasuredCacheTick = cacheRefreshTick
+            }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
             "\u8BA1\u7B97\u5931\u8D25"
         }
     }
