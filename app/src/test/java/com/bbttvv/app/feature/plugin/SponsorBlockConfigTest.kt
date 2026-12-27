@@ -35,4 +35,22 @@ class SponsorBlockConfigTest {
 
         assertEquals(SponsorCategoryMode.DISABLED.name, normalized.musicOfftopicModeRaw)
     }
+
+    @Test
+    fun `padding and jumpscare enable views follow community edition defaults`() {
+        val config = SponsorBlockConfig()
+
+        assertTrue(config.isCategoryEnabled(SponsorCategory.PADDING))
+        assertTrue(config.isCategoryEnabled(SponsorCategory.JUMPSCARE))
+        assertEquals(SponsorCategoryMode.AUTO, config.playbackMode(SponsorCategory.PADDING))
+    }
+
+    @Test
+    fun `new category toggles can be disabled independently`() {
+        val config = SponsorBlockConfig(skipPadding = false, muteJumpscare = false)
+
+        assertFalse(config.isCategoryEnabled(SponsorCategory.PADDING))
+        assertFalse(config.isCategoryEnabled(SponsorCategory.JUMPSCARE))
+        assertTrue(config.isCategoryEnabled(SponsorCategory.SPONSOR))
+    }
 }

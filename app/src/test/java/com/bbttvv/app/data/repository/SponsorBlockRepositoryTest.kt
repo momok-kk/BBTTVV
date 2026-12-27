@@ -36,19 +36,28 @@ class SponsorBlockRepositoryTest {
                   {"videoID":"BV1fVySYpEtH","startTime":51.138,"endTime":65.063,"category":"sponsor","actionType":"skip","UUID":"advert","extra":true},
                   {"videoID":"BV14741127BN","startTime":1,"endTime":2,"category":"sponsor","actionType":"skip","UUID":"other-video"},
                   {"videoID":"BV1fVySYpEtH","startTime":2,"endTime":3,"category":"sponsor","actionType":"mute","UUID":"muted"},
-                  {"videoID":"BV1fVySYpEtH","startTime":3,"endTime":4,"category":"padding","actionType":"skip","UUID":"unsupported"},
-                  {"videoID":"BV1fVySYpEtH","startTime":4,"endTime":3,"category":"sponsor","actionType":"skip","UUID":"reversed"}
+                  {"videoID":"BV1fVySYpEtH","startTime":3,"endTime":4,"category":"padding","actionType":"skip","UUID":"padding"},
+                  {"videoID":"BV1fVySYpEtH","startTime":4,"endTime":6,"category":"jumpscare","actionType":"mute","UUID":"jumpscare"},
+                  {"videoID":"BV1fVySYpEtH","startTime":7,"endTime":8,"category":"jumpscare","actionType":"skip","UUID":"mismatched-action"},
+                  {"videoID":"BV1fVySYpEtH","startTime":8,"endTime":3,"category":"sponsor","actionType":"skip","UUID":"reversed"}
                 ]
             """.trimIndent(),
             bvid = "BV1fVySYpEtH",
             cid = cid,
         )
 
-        assertEquals(listOf("advert", "highlight"), segments.map { it.UUID })
-        assertEquals(listOf(cid, cid), segments.map { it.cid })
-        assertEquals(SponsorCategory.SPONSOR, segments.first().category)
-        assertEquals(SponsorActionType.SKIP, segments.first().actionType)
-        assertEquals(listOf(51.138f, 65.063f), segments.first().segment)
+        assertEquals(
+            listOf("muted", "padding", "jumpscare", "advert", "highlight"),
+            segments.map { it.UUID },
+        )
+        assertEquals(listOf(cid, cid, cid, cid, cid), segments.map { it.cid })
+        val advert = segments.first { it.UUID == "advert" }
+        assertEquals(SponsorCategory.SPONSOR, advert.category)
+        assertEquals(SponsorActionType.SKIP, advert.actionType)
+        assertEquals(listOf(51.138f, 65.063f), advert.segment)
+        assertTrue(segments.first { it.UUID == "muted" }.isMuteType)
+        assertTrue(segments.first { it.UUID == "jumpscare" }.isMuteType)
+        assertEquals(SponsorCategory.PADDING, segments.first { it.UUID == "padding" }.category)
         assertTrue(segments.last().isNavigationType)
         assertEquals(90_000L, segments.last().startTimeMs)
         assertTrue(decodeSponsorBlockSegments("[]", "BV1fVySYpEtH", cid).isEmpty())

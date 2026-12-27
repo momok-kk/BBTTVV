@@ -173,6 +173,24 @@ abstract class BasePlayerViewModel : ViewModel() {
     }
 
     /**
+     * 当前位置是否靠近空降静音片段，用于决定播放器轮询频率。
+     */
+    @MainThread
+    protected fun hasSponsorMuteSegmentNear(positionMs: Long): Boolean {
+        ensureMainThread("hasSponsorMuteSegmentNear")
+        return sponsorBlockController.hasMuteSegmentNear(positionMs)
+    }
+
+    /**
+     * 立即解除空降助手的临时静音（插件关闭等场景）。
+     */
+    @MainThread
+    protected fun clearSponsorMute() {
+        ensureMainThread("clearSponsorMute")
+        sponsorBlockController.clearMute()
+    }
+
+    /**
      * 重置空降片段状态（切换视频时调用）
      */
     @MainThread

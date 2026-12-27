@@ -14,6 +14,8 @@ internal fun sponsorMarkColor(category: String): Color {
         SponsorCategory.MUSIC_OFFTOPIC -> Color(0xFF22C55E).copy(alpha = 0.84f)
         SponsorCategory.POI_HIGHLIGHT -> Color(0xFFFFD166).copy(alpha = 0.94f)
         SponsorCategory.CHAPTER -> Color(0xFF60A5FA).copy(alpha = 0.94f)
+        SponsorCategory.PADDING -> Color(0xFF94A3B8).copy(alpha = 0.82f)
+        SponsorCategory.JUMPSCARE -> Color(0xFFE53935).copy(alpha = 0.86f)
         else -> Color(0xFF34D399).copy(alpha = 0.82f)
     }
 }

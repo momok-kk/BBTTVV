@@ -16,6 +16,8 @@ object SponsorCategory {
     const val FILLER = "filler"             // 无关片段/跑题
     const val MUSIC_OFFTOPIC = "music_offtopic" // 音乐视频中的非音乐片段
     const val POI_HIGHLIGHT = "poi_highlight" // 精彩片段标记
+    const val PADDING = "padding"           // 填充内容/前黑/后黑
+    const val JUMPSCARE = "jumpscare"       // 惊吓片段（静音）
     const val CHAPTER = "chapter"           // 章节
     const val EXCLUSIVE_ACCESS = "exclusive_access" // 整片标签（当前仅解析，不参与播放动作）
     
@@ -29,6 +31,8 @@ object SponsorCategory {
         FILLER,
         MUSIC_OFFTOPIC,
         POI_HIGHLIGHT,
+        PADDING,
+        JUMPSCARE,
     )
     
     fun getCategoryName(category: String): String = when (category) {
@@ -41,6 +45,8 @@ object SponsorCategory {
         FILLER -> "无关片段"
         MUSIC_OFFTOPIC -> "非音乐片段"
         POI_HIGHLIGHT -> "精彩片段"
+        PADDING -> "填充内容/前黑/后黑"
+        JUMPSCARE -> "惊吓片段"
         CHAPTER -> "章节"
         EXCLUSIVE_ACCESS -> "整片推广标签"
         else -> category
@@ -57,8 +63,41 @@ object SponsorActionType {
     const val POI = "poi"       // 精彩片段点
     const val CHAPTER = "chapter" // 章节
 
-    // The community service supplies skip and POI segments for playback.
-    val PLAYBACK_ACTION_TYPES = listOf(SKIP, POI)
+    // The community service supplies skip, mute and POI segments for playback.
+    val PLAYBACK_ACTION_TYPES = listOf(SKIP, MUTE, POI)
+
+    /** 社区版 config.json 中允许 skip 动作的分类。 */
+    private val SKIP_CATEGORIES = setOf(
+        SponsorCategory.SPONSOR,
+        SponsorCategory.SELFPROMO,
+        SponsorCategory.INTERACTION,
+        SponsorCategory.INTRO,
+        SponsorCategory.OUTRO,
+        SponsorCategory.PREVIEW,
+        SponsorCategory.PADDING,
+        SponsorCategory.FILLER,
+        SponsorCategory.MUSIC_OFFTOPIC,
+    )
+
+    /** 社区版 config.json 中允许 mute 动作的分类。 */
+    private val MUTE_CATEGORIES = setOf(
+        SponsorCategory.SPONSOR,
+        SponsorCategory.SELFPROMO,
+        SponsorCategory.INTERACTION,
+        SponsorCategory.INTRO,
+        SponsorCategory.OUTRO,
+        SponsorCategory.PREVIEW,
+        SponsorCategory.FILLER,
+        SponsorCategory.JUMPSCARE,
+    )
+
+    /** 分类与动作是否匹配社区版的类别支持表；不匹配的响应行按无效处理。 */
+    fun supports(category: String, actionType: String): Boolean = when (actionType) {
+        SKIP -> category in SKIP_CATEGORIES
+        MUTE -> category in MUTE_CATEGORIES
+        POI -> category == SponsorCategory.POI_HIGHLIGHT
+        else -> false
+    }
 }
 
 @Serializable
@@ -116,6 +155,9 @@ data class SponsorSegment(
     
     /** 是否为跳过类型 */
     val isSkipType: Boolean get() = actionType == SponsorActionType.SKIP
+
+    /** 是否为静音类型（惊吓片段等，不跳转播放位置） */
+    val isMuteType: Boolean get() = actionType == SponsorActionType.MUTE
 
     /** 是否为遥控器可跳转的导航点 */
     val isNavigationType: Boolean

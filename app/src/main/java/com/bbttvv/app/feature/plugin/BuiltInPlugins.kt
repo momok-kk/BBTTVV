@@ -79,7 +79,9 @@ data class SponsorBlockConfig(
     val skipInteraction: Boolean = true,
     val skipPreview: Boolean = false,
     val skipFiller: Boolean = false,
+    val skipPadding: Boolean = true,
     val musicOfftopicModeRaw: String = SponsorCategoryMode.DISABLED.name,
+    val muteJumpscare: Boolean = true,
 ) {
     val markerMode: SponsorBlockMarkerMode
         get() = resolveSponsorBlockMarkerMode(markerModeRaw)
@@ -101,6 +103,8 @@ data class SponsorBlockConfig(
         SponsorCategory.PREVIEW -> skipPreview
         SponsorCategory.FILLER -> skipFiller
         SponsorCategory.MUSIC_OFFTOPIC -> musicOfftopicMode != SponsorCategoryMode.DISABLED
+        SponsorCategory.PADDING -> skipPadding
+        SponsorCategory.JUMPSCARE -> muteJumpscare
         SponsorCategory.POI_HIGHLIGHT,
         SponsorCategory.CHAPTER -> true
         else -> false
@@ -188,8 +192,16 @@ class SponsorBlockPlugin : Plugin {
         persistConfig(_configState.value.copy(skipFiller = enabled))
     }
 
+    fun setSkipPadding(enabled: Boolean) {
+        persistConfig(_configState.value.copy(skipPadding = enabled))
+    }
+
     fun setMusicOfftopicMode(mode: SponsorCategoryMode) {
         persistConfig(_configState.value.copy(musicOfftopicModeRaw = mode.name))
+    }
+
+    fun setMuteJumpscare(enabled: Boolean) {
+        persistConfig(_configState.value.copy(muteJumpscare = enabled))
     }
 
     private suspend fun loadConfigFromStore() {
