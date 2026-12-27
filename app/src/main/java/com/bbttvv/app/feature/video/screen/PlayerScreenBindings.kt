@@ -85,6 +85,7 @@ internal fun rememberPlayerScreenFocusBindings(
 
 @Composable
 internal fun rememberPlayerOverlayEffectHandler(
+    overlayStateMachine: PlayerOverlayStateMachine,
     presentationState: PlayerOverlayPresentationState,
     viewModel: PlayerViewModel,
     context: Context,
@@ -94,6 +95,7 @@ internal fun rememberPlayerOverlayEffectHandler(
     onExitPlayer: () -> Unit,
 ): (PlayerOverlayEffect) -> Unit {
     return remember(
+        overlayStateMachine,
         presentationState,
         viewModel,
         context,
@@ -105,6 +107,7 @@ internal fun rememberPlayerOverlayEffectHandler(
         { effect ->
             handlePlayerOverlayEffect(
                 effect = effect,
+                overlayStateMachine = overlayStateMachine,
                 presentationState = presentationState,
                 viewModel = viewModel,
                 context = context,

@@ -156,7 +156,7 @@ class PlayerOverlayActionsTest {
 
         assertEquals(reducedActions.lastIndex, next.selectedActionIndex)
         assertNull(next.activePanel)
-        assertEquals(0, next.selectedPanelIndex)
+        assertEquals(-1, next.selectedPanelIndex)
         assertEquals(PlayerFullControlsFocus.Actions, next.fullControlsFocus)
     }
 

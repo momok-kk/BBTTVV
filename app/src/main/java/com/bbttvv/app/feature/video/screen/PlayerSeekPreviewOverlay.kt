@@ -3,9 +3,11 @@
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,6 +22,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Text
 import com.bbttvv.app.feature.video.viewmodel.PlayerPlaybackState
 import com.bbttvv.app.feature.video.videoshot.VideoShotFrame
 import kotlin.math.abs
@@ -32,28 +36,33 @@ internal fun SimpleSeekOverlay(
     playbackState: State<PlayerPlaybackState>,
     modifier: Modifier = Modifier,
 ) {
-    val currentPlaybackState = playbackState.value
-    if (previewFrame == null || currentPlaybackState.durationMs <= 0L) return
-
-    val progress = when {
-        currentPlaybackState.durationMs <= 0L -> 0f
-        else -> (state.targetPositionMs.toFloat() / currentPlaybackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    }
+    val progress = timelineFraction(state.targetPositionMs, playbackState.value.durationMs)
     val previewWidth = 165.dp
 
-    BoxWithConstraints(
-        modifier = modifier.height(96.dp),
-    ) {
-        val maxOffset = (maxWidth - previewWidth).coerceAtLeast(0.dp)
-        val previewOffset = ((maxWidth * progress) - (previewWidth / 2)).coerceIn(0.dp, maxOffset)
+    BoxWithConstraints(modifier = modifier) {
+        val width = previewWidth.coerceAtMost(maxWidth)
+        val previewOffset = ((maxWidth * progress) - (width / 2)).coerceIn(0.dp, maxWidth - width)
 
-        VideoShotPreviewImage(
-            frame = previewFrame,
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .offset(x = previewOffset, y = (-6).dp)
-                .width(previewWidth),
-        )
+                .offset(x = previewOffset)
+                .width(width),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (previewFrame != null) {
+                VideoShotPreviewImage(frame = previewFrame, modifier = Modifier.width(width))
+            }
+            Text(
+                text = formatDuration(state.targetPositionMs),
+                color = Color.White,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .background(Color(0xE6171717), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
     }
 }
 

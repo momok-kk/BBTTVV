@@ -7,6 +7,7 @@ import com.bbttvv.app.core.util.MediaUtils
 import com.bbttvv.app.feature.video.usecase.PlaybackSource
 import com.bbttvv.app.feature.video.usecase.VideoPlaybackUseCase
 import com.bbttvv.app.feature.video.usecase.StrictCustomCdnException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -19,31 +20,32 @@ internal class PlaybackQualityController(
     private val currentSource: () -> PlaybackSource?,
     private val resolveCdnPreference: () -> SettingsManager.PlayerCdnPreference,
     private val isCurrentPlayback: (bvid: String, cid: Long) -> Boolean,
-    private val updateUiState: ((PlayerUiState) -> PlayerUiState) -> Unit,
-    private val switchPlaybackSource: (source: PlaybackSource, statusMessage: String) -> Unit,
+    private val switchPlaybackSource: (PlaybackSource) -> Unit,
 ) {
     private var qualityChangeJob: Job? = null
     private var qualityChangeGeneration: Long = 0L
 
     @MainThread
-    fun changeQuality(qualityId: Int) {
+    fun changeQuality(qualityId: Int, onResult: (String?) -> Unit) {
         ensureMainThread("PlaybackQualityController.changeQuality")
         val state = currentUiState()
-        val info = state.info ?: return
-        state.qualityOptions.firstOrNull { it.id == qualityId && !it.isSupported }?.let { option ->
-            updateUiState {
-                it.copy(
-                    statusMessage = option.unsupportedReason ?: "当前设备暂不支持该画质",
-                )
-            }
+        val info = state.info
+        if (info == null) {
+            onResult("视频信息尚未加载，请稍后重试。")
+            return
+        }
+        val option = state.qualityOptions.firstOrNull { it.id == qualityId }
+        if (option != null && !option.isSupported) {
+            onResult(option.unsupportedReason ?: "当前设备暂不支持该画质。")
             return
         }
 
         qualityChangeJob?.cancel()
-        val qualityGeneration = ++qualityChangeGeneration
-        val qualityBvid = info.bvid
-        val qualityCid = info.cid
+        val generation = ++qualityChangeGeneration
+        val bvid = info.bvid
+        val cid = info.cid
         qualityChangeJob = scope.launch {
+            if (!isCurrentQualityChange(generation, bvid, cid)) return@launch
             val appContext = NetworkModule.appContext
             val hdrSupported = MediaUtils.isHdrSupported(appContext)
             val dolbyVisionSupported = MediaUtils.isDolbyVisionSupported(appContext)
@@ -52,22 +54,10 @@ internal class PlaybackQualityController(
             val previousSource = currentSource()
             val cdnPreference = resolveCdnPreference()
 
-            if (!isCurrentQualityChange(qualityGeneration, qualityBvid, qualityCid)) {
-                return@launch
-            }
-
-            updateUiState {
-                it.copy(
-                    isLoading = true,
-                    errorMessage = null,
-                    statusMessage = "正在切换画质...",
-                )
-            }
-
-            val loadedSource = try {
-                playbackUseCase.changeQuality(
-                    bvid = qualityBvid,
-                    cid = qualityCid,
+            val source = try {
+                val loadedSource = playbackUseCase.changeQuality(
+                    bvid = bvid,
+                    cid = cid,
                     qualityId = qualityId,
                     cdnPreference = cdnPreference,
                     isHevcSupported = hevcSupported,
@@ -75,34 +65,14 @@ internal class PlaybackQualityController(
                     isHdrSupported = hdrSupported,
                     isDolbyVisionSupported = dolbyVisionSupported,
                 )
-            } catch (error: StrictCustomCdnException) {
-                if (isCurrentQualityChange(qualityGeneration, qualityBvid, qualityCid)) {
-                    updateUiState {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = error.message ?: "严格自定义 CDN 失败。",
-                        )
-                    }
+                if (!isCurrentQualityChange(generation, bvid, cid)) return@launch
+                if (loadedSource?.actualQuality != qualityId) {
+                    onResult(QUALITY_UNAVAILABLE)
+                    return@launch
                 }
-                return@launch
-            }
-            if (!isCurrentQualityChange(qualityGeneration, qualityBvid, qualityCid)) {
-                return@launch
-            }
-            if (loadedSource == null) {
-                updateUiState {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = "无法切换到该画质。",
-                    )
-                }
-                return@launch
-            }
-
-            val nextSource = try {
                 playbackUseCase.selectDashTracks(
                     source = loadedSource,
-                    qualityId = loadedSource.actualQuality,
+                    qualityId = qualityId,
                     videoCodecId = previousSource?.selectedVideoCodecId ?: loadedSource.selectedVideoCodecId,
                     audioQualityId = previousSource?.selectedAudioQualityId ?: loadedSource.selectedAudioQualityId,
                     cdnPreference = cdnPreference,
@@ -111,24 +81,23 @@ internal class PlaybackQualityController(
                     isHdrSupported = hdrSupported,
                     isDolbyVisionSupported = dolbyVisionSupported,
                 ) ?: loadedSource
-            } catch (error: StrictCustomCdnException) {
-                updateUiState {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = error.message ?: "严格自定义 CDN 失败。",
-                    )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (isCurrentQualityChange(generation, bvid, cid)) {
+                    onResult((error as? StrictCustomCdnException)?.message ?: QUALITY_UNAVAILABLE)
                 }
                 return@launch
             }
 
-            if (!isCurrentQualityChange(qualityGeneration, qualityBvid, qualityCid)) {
+            if (!isCurrentQualityChange(generation, bvid, cid)) return@launch
+            if (source.actualQuality != qualityId) {
+                onResult(QUALITY_UNAVAILABLE)
                 return@launch
             }
 
-            switchPlaybackSource(
-                nextSource,
-                "画质：${nextSource.qualityOptions.firstOrNull { it.id == nextSource.actualQuality }?.label ?: nextSource.actualQuality}",
-            )
+            switchPlaybackSource(source)
+            onResult(null)
         }
     }
 
@@ -148,3 +117,5 @@ internal class PlaybackQualityController(
         return generation == qualityChangeGeneration && isCurrentPlayback(bvid, cid)
     }
 }
+
+private const val QUALITY_UNAVAILABLE = "无法切换到该画质，请选择其他档位。"

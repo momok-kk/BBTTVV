@@ -42,6 +42,7 @@ internal fun PlayerOptionsPanel(
     selectedIndex: Int,
     optionFocusRequesters: List<FocusRequester>,
     layout: PlayerPanelLayout = PlayerPanelLayout.Floating,
+    message: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val usesSettingRows = options.any { it.presentation == PanelOptionPresentation.Setting }
@@ -52,7 +53,7 @@ internal fun PlayerOptionsPanel(
     val listState = rememberLazyListState()
     val panelIdentity = title + ":" + options.joinToString(separator = "|") { option -> option.key }
     LaunchedEffect(panelIdentity, selectedIndex) {
-        if (selectedIndex in options.indices) {
+        if (options.getOrNull(selectedIndex)?.isEnabled == true) {
             if (!listState.isItemVisible(selectedIndex)) {
                 listState.scrollToItem(selectedIndex)
             }
@@ -106,6 +107,13 @@ internal fun PlayerOptionsPanel(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
             )
+            message?.let {
+                Text(
+                    text = it,
+                    color = semanticColors.secondaryText,
+                    fontSize = 13.sp,
+                )
+            }
             if (options.isEmpty()) {
                 Text(
                     text = "当前格式不支持切换",
@@ -247,7 +255,7 @@ private fun PlayerSidebarSettingRow(
             }
             option.valueText?.let { valueText ->
                 Text(
-                    text = valueText,
+                    text = if (selected && option.isAdjustable) "‹  $valueText  ›" else valueText,
                     color = if (selected) accentColor else titleColor,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,

@@ -142,6 +142,7 @@ fun PlayerScreen(
     val exitTrace = remember(session) { PlayerExitTrace(session) }
 
     val handleOverlayEffect = rememberPlayerOverlayEffectHandler(
+        overlayStateMachine = overlayStateMachine,
         presentationState = presentationState,
         viewModel = viewModel,
         context = context,
@@ -649,7 +650,7 @@ private fun resolvePlayerEscapeFocusIntent(
             PlayerFocusIntent.FocusCommentsPanel
         }
 
-        overlayUiState.activePanel != null -> {
+        overlayUiState.activePanel != null && overlayUiState.selectedPanelIndex >= 0 -> {
             PlayerFocusIntent.FocusPanelOption(overlayUiState.selectedPanelIndex)
         }
 

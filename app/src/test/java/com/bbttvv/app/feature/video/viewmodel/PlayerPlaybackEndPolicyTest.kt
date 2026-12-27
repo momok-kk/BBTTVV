@@ -3,11 +3,52 @@ package com.bbttvv.app.feature.video.viewmodel
 import com.bbttvv.app.core.store.SettingsManager
 import com.bbttvv.app.data.model.response.Page
 import com.bbttvv.app.data.model.response.RelatedVideo
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerPlaybackEndPolicyTest {
+    @Test
+    fun `auto next cannot fire in the background or use a canceled prompt after returning`() = runBlocking {
+        var foreground = true
+        var state = PlayerUiState(relatedVideos = listOf(RelatedVideo(bvid = "BV_NEXT", title = "下一条")))
+        val loaded = mutableListOf<String>()
+        val controller = PlaybackEndController(
+            scope = this,
+            ensureMainThread = {},
+            currentSession = { PlaybackEndSessionSnapshot("BV_CURRENT", 1L) },
+            currentUiState = { state },
+            currentPlaybackState = { PlayerPlaybackState() },
+            canAutoAdvance = { foreground },
+            updateUiState = { state = it(state) },
+            finishPlaybackSession = {},
+            restartCurrentVideoFromBeginning = {},
+            loadVideo = { bvid, _, _, _ -> loaded.add(bvid) },
+            requestExitPlayer = {},
+            resolvePlaybackEndAction = { SettingsManager.PlayerPlaybackEndAction.AUTO_NEXT },
+        )
+        controller.handlePlaybackEnded()
+        val oldPrompt = requireNotNull(state.autoNextPrompt).id
+        foreground = false
+        controller.confirmAutoNextPrompt(oldPrompt)
+        controller.cancelAutoNextPrompt()
+        assertNull(state.autoNextPrompt)
+
+        controller.markPlaybackActive()
+        controller.handlePlaybackEnded()
+        assertNull(state.autoNextPrompt)
+        foreground = true
+        controller.confirmAutoNextPrompt(oldPrompt)
+        assertTrue(loaded.isEmpty())
+
+        controller.markPlaybackActive()
+        controller.handlePlaybackEnded()
+        controller.confirmAutoNextPrompt(requireNotNull(state.autoNextPrompt).id)
+        assertEquals(listOf("BV_NEXT"), loaded)
+    }
+
     @Test
     fun `direct playback end actions resolve without list context`() {
         assertTrue(
