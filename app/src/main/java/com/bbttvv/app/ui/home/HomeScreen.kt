@@ -541,6 +541,7 @@ private fun resetHomeTabGridToTopForTopBarReturn(
             recommendGridFocusState.resetRememberedFocusToTopForTopBarReturn()
         }
         AppTopLevelTab.POPULAR,
+        AppTopLevelTab.CINEMA,
         AppTopLevelTab.LIVE,
         AppTopLevelTab.TODAY_WATCH,
         AppTopLevelTab.DYNAMIC -> {
@@ -624,6 +625,7 @@ private fun HomeTopBarHost(
 private fun AppTopLevelTab.usesCollapsingHomeHeader(): Boolean {
     return this == AppTopLevelTab.RECOMMEND ||
         this == AppTopLevelTab.POPULAR ||
+        this == AppTopLevelTab.CINEMA ||
         this == AppTopLevelTab.LIVE ||
         this == AppTopLevelTab.DYNAMIC ||
         this == AppTopLevelTab.TODAY_WATCH

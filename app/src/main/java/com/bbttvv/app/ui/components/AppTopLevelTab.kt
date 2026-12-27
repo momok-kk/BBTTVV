@@ -10,6 +10,7 @@ enum class AppTopLevelTab(
     RECOMMEND(1L, "推荐", isHomeContent = true),
     TODAY_WATCH(3L, "推荐单", isHomeContent = true),
     POPULAR(4L, "热门", isHomeContent = true),
+    CINEMA(9L, "影院", isHomeContent = true),
     LIVE(5L, "直播", isHomeContent = true),
     DYNAMIC(6L, "动态", isHomeContent = true),
     WATCH_LATER(7L, "稍后再看", isHomeContent = true),

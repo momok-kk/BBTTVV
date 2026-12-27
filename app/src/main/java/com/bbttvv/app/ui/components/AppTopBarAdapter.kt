@@ -305,6 +305,7 @@ internal class AppTopBarAdapter : RecyclerView.Adapter<AppTopBarAdapter.TabViewH
                 val icon = when (boundTab) {
                     AppTopLevelTab.SEARCH -> android.R.drawable.ic_menu_search
                     AppTopLevelTab.RECOMMEND -> android.R.drawable.ic_media_play
+                    AppTopLevelTab.CINEMA -> android.R.drawable.ic_menu_camera
                     AppTopLevelTab.LIVE -> android.R.drawable.ic_menu_slideshow
                     AppTopLevelTab.DYNAMIC -> android.R.drawable.ic_menu_myplaces
                     AppTopLevelTab.WATCH_LATER -> android.R.drawable.ic_menu_recent_history

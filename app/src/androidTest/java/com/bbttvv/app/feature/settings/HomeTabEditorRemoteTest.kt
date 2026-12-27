@@ -81,7 +81,8 @@ class HomeTabEditorRemoteTest {
             device.pressDPadCenter()
             device.pressDPadRight()
             device.waitForIdle()
-            save(7)
+            // CINEMA is appended after restore, so the editor has one more row before 保存.
+            save(8)
             val shown = saved.get()
             assertEquals(listOf(DYNAMIC, TODAY_WATCH), shown.order.take(2))
             assertTrue(TODAY_WATCH in shown.visible)

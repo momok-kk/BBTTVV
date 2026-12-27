@@ -8,8 +8,8 @@ class DynamicHomeTabLayoutTest {
     @Test
     fun `editing while plugin is disabled keeps its position and hidden flag through restart`() {
         val original = HomeTabLayout(
-            listOf(DYNAMIC, TODAY_WATCH, PROFILE, POPULAR, SEARCH, LIVE, RECOMMEND, WATCH_LATER),
-            setOf(DYNAMIC, TODAY_WATCH, PROFILE, POPULAR, SEARCH, RECOMMEND),
+            listOf(DYNAMIC, TODAY_WATCH, PROFILE, POPULAR, SEARCH, LIVE, RECOMMEND, WATCH_LATER, CINEMA),
+            setOf(DYNAMIC, TODAY_WATCH, PROFILE, POPULAR, SEARCH, RECOMMEND, CINEMA),
         )
         val disabled = AppTopLevelTab.resolveVisibleTabs(false, savedLayout = original.encode())
         assertEquals(original.order.filter { it in original.visible && it != TODAY_WATCH }, disabled)

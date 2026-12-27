@@ -88,6 +88,36 @@ class HomeFocusCoordinatorTest {
     }
 
     @Test
+    fun `cinema content focus prefers category tabs until grid has remembered focus`() {
+        val coordinator = HomeFocusCoordinator(AppTopLevelTab.CINEMA)
+        val tabsTarget = FakeFocusTarget(canFocus = true)
+        val gridTarget = FakeFocusTarget(canFocus = true, rememberedFocus = false)
+
+        coordinator.registerContentTarget(
+            tab = AppTopLevelTab.CINEMA,
+            region = HomeFocusRegion.ContentTabs,
+            target = tabsTarget,
+        )
+        coordinator.registerContentTarget(
+            tab = AppTopLevelTab.CINEMA,
+            region = HomeFocusRegion.Grid,
+            target = gridTarget,
+        )
+
+        coordinator.requestSelectedContentFocus()
+
+        assertEquals(1, tabsTarget.focusRequests)
+        assertEquals(0, gridTarget.focusRequests)
+
+        gridTarget.rememberedFocus = true
+        coordinator.onContentRegionFocused(AppTopLevelTab.CINEMA, HomeFocusRegion.Grid)
+        coordinator.requestSelectedContentFocus()
+
+        assertEquals(1, tabsTarget.focusRequests)
+        assertEquals(1, gridTarget.focusRequests)
+    }
+
+    @Test
     fun `top bar dpad down can enter search input`() {
         val coordinator = HomeFocusCoordinator(AppTopLevelTab.SEARCH)
         val searchInputTarget = FakeFocusTarget(canFocus = true)
