@@ -36,16 +36,17 @@ internal class BoundedRangeReader(
         require(windowBytes > 0) { "windowBytes must be positive" }
     }
 
-    /** 返回可读字节数；文件总长度未知时返回 [LENGTH_UNSET]。 */
+    /** 有界请求返回请求长度；无界请求返回已知的剩余长度或 [LENGTH_UNSET]。 */
     fun open(position: Long, length: Long): Long {
         close()
         nextPosition = position
         endPosition = if (length == LENGTH_UNSET) LENGTH_UNSET else position + length
-        val total = openNextWindow()
-        if (endPosition == LENGTH_UNSET && total != null) {
-            endPosition = total
+        openNextWindow()
+        return when {
+            length != LENGTH_UNSET -> length
+            endPosition == LENGTH_UNSET -> LENGTH_UNSET
+            else -> (endPosition - position).coerceAtLeast(0L)
         }
-        return if (endPosition == LENGTH_UNSET) LENGTH_UNSET else (endPosition - position).coerceAtLeast(0L)
     }
 
     fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -53,7 +54,7 @@ internal class BoundedRangeReader(
         if (endPosition != LENGTH_UNSET && nextPosition >= endPosition) return END_OF_INPUT
         check(windowOpen) { "read() before open()" }
 
-        var read = readWindow(buffer, offset, length)
+        var read = readCurrentWindow(buffer, offset, length)
         if (read == END_OF_INPUT) {
             val windowWasShort = nextPosition < requestedWindowEnd
             val reachedEnd = if (endPosition == LENGTH_UNSET) {
@@ -66,7 +67,8 @@ internal class BoundedRangeReader(
 
             closeWindowQuietly()
             openNextWindow()
-            read = readWindow(buffer, offset, length)
+            if (endPosition != LENGTH_UNSET && nextPosition >= endPosition) return END_OF_INPUT
+            read = readCurrentWindow(buffer, offset, length)
             if (read == END_OF_INPUT) {
                 if (endPosition != LENGTH_UNSET) {
                     throw EOFException("Range window returned no data at $nextPosition (end=$endPosition)")
@@ -83,7 +85,13 @@ internal class BoundedRangeReader(
         requestedWindowEnd = 0L
     }
 
-    private fun openNextWindow(): Long? {
+    private fun readCurrentWindow(buffer: ByteArray, offset: Int, length: Int): Int {
+        val limit = if (endPosition == LENGTH_UNSET) requestedWindowEnd else minOf(requestedWindowEnd, endPosition)
+        val remaining = limit - nextPosition
+        return if (remaining <= 0L) END_OF_INPUT else readWindow(buffer, offset, minOf(length.toLong(), remaining).toInt())
+    }
+
+    private fun openNextWindow() {
         val windowEnd = if (endPosition == LENGTH_UNSET) {
             nextPosition + windowBytes
         } else {
@@ -92,7 +100,10 @@ internal class BoundedRangeReader(
         requestedWindowEnd = windowEnd
         // 先置位：open 失败时 close() 仍需关闭上游（DataSource 约定）。
         windowOpen = true
-        return openWindow(nextPosition, windowEnd - nextPosition)
+        val total = openWindow(nextPosition, windowEnd - nextPosition)
+        if (total != null) {
+            endPosition = if (endPosition == LENGTH_UNSET) total else minOf(endPosition, total)
+        }
     }
 
     private fun closeWindowQuietly() {
@@ -114,7 +125,7 @@ internal fun parseContentRangeTotal(headers: Map<String, List<String>>): Long? {
         ?.value
         ?.firstOrNull()
         ?: return null
-    return value.substringAfterLast('/', missingDelimiterValue = "").trim().toLongOrNull()
+    return value.substringAfterLast('/', missingDelimiterValue = "").trim().toLongOrNull()?.takeIf { it >= 0 }
 }
 
 internal class BoundedRangeDataSourceFactory(

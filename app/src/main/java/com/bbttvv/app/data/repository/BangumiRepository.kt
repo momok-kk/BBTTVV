@@ -8,16 +8,18 @@ import com.bbttvv.app.core.store.TokenManager
 import com.bbttvv.app.core.util.Logger
 import com.bbttvv.app.core.util.safeApiCall
 import com.bbttvv.app.data.model.response.*
+import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 
 internal data class BangumiPlayUrlPayload(
     val code: Int,
@@ -92,6 +94,36 @@ internal fun decodeBangumiPlayUrlPayload(
  * 番剧/影视 Repository
  * 处理番剧、电影、电视剧、纪录片等 PGC 内容
  */
+private val bangumiDetailJson = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+internal fun parseBangumiDetail(
+    input: InputStream,
+    targetEpId: Long = 0,
+    maxEpisodes: Int = 200,
+): BangumiDetailResponse {
+    require(maxEpisodes > 0)
+    val response = bangumiDetailJson.decodeFromStream<BangumiDetailResponse>(input)
+    val detail = response.result ?: return response
+    val episodes = detail.episodes ?: return response
+    if (episodes.size <= maxEpisodes) return response
+
+    val target = targetEpId.takeIf { it > 0 } ?: detail.userStatus?.progress?.lastEpId ?: 0
+    val targetIndex = if (target > 0) episodes.indexOfFirst { it.id == target } else -1
+    val visibleEpisodes = if (targetIndex < maxEpisodes) {
+        episodes.take(maxEpisodes)
+    } else {
+        val headCount = minOf(10, maxEpisodes - 1)
+        val windowSize = maxEpisodes - headCount
+        val start = (targetIndex - windowSize / 2).coerceIn(headCount, episodes.size - windowSize)
+        episodes.take(headCount) + episodes.subList(start, start + windowSize)
+    }
+    return response.copy(result = detail.copy(episodes = visibleEpisodes))
+}
+
 object BangumiRepository {
     private val api = NetworkModule.bangumiApi
     
@@ -158,20 +190,10 @@ object BangumiRepository {
                 return@withContext Result.failure(Exception("参数错误: seasonId 和 epId 不能同时为空"))
             }
 
-            var jsonString = responseBody.string()
-            
-            //  [关键修复] 在解析前预处理 JSON，限制 episodes 数组大小，同时保留目标/历史剧集
-            // 这是防止 OOM 的核心：在字符串级别截断，避免解析时占用大量内存
-            jsonString = limitEpisodesInJson(jsonString, maxEpisodes = 200, targetEpId = epId)
-            
-            // 使用 kotlinx.serialization.json 手动解析
-            val json = kotlinx.serialization.json.Json { 
-                ignoreUnknownKeys = true 
-                coerceInputValues = true
+            val response = responseBody.use { body ->
+                parseBangumiDetail(body.byteStream(), targetEpId = epId)
             }
-            
-            val response = json.decodeFromString<BangumiDetailResponse>(jsonString)
-            
+
             if (response.code == 0 && response.result != null) {
                 // Debug-only diagnostics; avoid release log noise on TV devices.
                 val userStatus = response.result.userStatus
@@ -190,102 +212,14 @@ object BangumiRepository {
             } else {
                 Result.failure(Exception("获取番剧详情失败: ${response.message}"))
             }
+        } catch (error: CancellationException) {
+            throw error
         } catch (e: OutOfMemoryError) {
-            //  [修复] 捕获 OOM 错误，给出更友好的提示
-            android.util.Log.e("BangumiRepo", " getSeasonDetail OOM: 番剧数据过大，内存不足", e)
-            System.gc() // 尝试触发 GC 回收内存
+            Logger.e("BangumiRepo", "番剧详情内存不足", e)
             Result.failure(Exception("加载失败：番剧数据过大，请稍后重试"))
         } catch (e: Exception) {
             android.util.Log.e("BangumiRepo", "getSeasonDetail error", e)
             Result.failure(e)
-        }
-    }
-    
-    /**
-     *  [修复工具] 在 JSON 字符串级别限制 episodes 数组大小，并根据 targetEpId/历史进度 过滤保留目标集数
-     * 这是防止 OOM 的关键：在解析前截断超大数组
-     */
-    internal fun limitEpisodesInJson(json: String, maxEpisodes: Int, targetEpId: Long = 0L): String {
-        try {
-            // 使用 JsonElement 进行轻量级解析和修改
-            val jsonParser = kotlinx.serialization.json.Json { 
-                ignoreUnknownKeys = true 
-            }
-            val jsonElement = jsonParser.parseToJsonElement(json)
-            val jsonObject = jsonElement.jsonObject
-            
-            // 检查 result.episodes 是否存在且过大
-            val result = jsonObject["result"]?.jsonObject ?: return json
-            val episodes = result["episodes"]?.jsonArray ?: return json
-            
-            if (episodes.size <= maxEpisodes) {
-                return json // 不需要截断
-            }
-            
-            // 优先使用传入的 targetEpId，若为 0 则尝试从 user_status.progress.last_ep_id 中读取历史进度
-            val finalTargetEpId = if (targetEpId > 0L) {
-                targetEpId
-            } else {
-                val userStatus = result["user_status"]?.jsonObject
-                val progress = userStatus?.get("progress")?.jsonObject
-                val lastEpIdVal = progress?.get("last_ep_id")
-                if (lastEpIdVal is kotlinx.serialization.json.JsonPrimitive) {
-                    lastEpIdVal.longOrNull ?: 0L
-                } else {
-                    0L
-                }
-            }
-            
-            android.util.Log.w("BangumiRepo", " 番剧剧集过多 (${episodes.size}集)，截取 $maxEpisodes 集以防止 OOM，目标 epId: $finalTargetEpId")
-            
-            val limitedEpisodes = if (finalTargetEpId > 0L) {
-                // 查找 targetEpId 对应的索引
-                val targetIndex = episodes.indexOfFirst {
-                    val idVal = ((it as? kotlinx.serialization.json.JsonObject)?.get("id") as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull ?: 0L
-                    idVal == finalTargetEpId
-                }
-                
-                if (targetIndex == -1 || targetIndex < maxEpisodes) {
-                    // 如果没找到，或者目标在前 maxEpisodes 内，直接截取前 maxEpisodes
-                    kotlinx.serialization.json.JsonArray(episodes.take(maxEpisodes))
-                } else {
-                    // 目标在 maxEpisodes 之外，保留前 10 集，并围绕目标集数做窗口截取
-                    val head = episodes.take(10)
-                    val remainingCount = maxEpisodes - 10
-                    var start = targetIndex - remainingCount / 2
-                    var end = targetIndex + (remainingCount - remainingCount / 2)
-                    
-                    if (start < 10) {
-                        start = 10
-                        end = start + remainingCount
-                    }
-                    if (end > episodes.size) {
-                        end = episodes.size
-                        start = end - remainingCount
-                        if (start < 10) start = 10
-                    }
-                    
-                    val middleAndTail = episodes.subList(start, end)
-                    kotlinx.serialization.json.JsonArray(head + middleAndTail)
-                }
-            } else {
-                kotlinx.serialization.json.JsonArray(episodes.take(maxEpisodes))
-            }
-            
-            // 构建新的 result 对象
-            val newResult = kotlinx.serialization.json.JsonObject(result.toMutableMap().apply {
-                put("episodes", limitedEpisodes)
-            })
-            
-            // 构建新的根对象
-            val newJsonObject = kotlinx.serialization.json.JsonObject(jsonObject.toMutableMap().apply {
-                put("result", newResult)
-            })
-            
-            return newJsonObject.toString()
-        } catch (e: Exception) {
-            android.util.Log.w("BangumiRepo", "limitEpisodesInJson 处理失败，返回原 JSON: ${e.message}")
-            return json // 解析失败时返回原 JSON
         }
     }
     

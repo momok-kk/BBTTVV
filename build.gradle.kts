@@ -44,8 +44,14 @@ tasks.register("tvInstall") {
 
 tasks.register("tvVerification") {
     group = "verification"
-    description = "Runs debug lint, unit tests, and a debug assemble for the TV app."
-    dependsOn(":app:lintDebug", ":app:testDebugUnitTest", ":app:assembleDebug")
+    description = "Runs debug lint, unit tests across the app and library modules, and a debug assemble."
+    dependsOn(
+        ":app:lintDebug",
+        ":app:testDebugUnitTest",
+        ":network-core:testDebugUnitTest",
+        ":settings-core:testDebugUnitTest",
+        ":app:assembleDebug",
+    )
 }
 
 tasks.register("tvReleaseVerification") {

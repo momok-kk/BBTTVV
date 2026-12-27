@@ -102,3 +102,4 @@ ehthumbs.db
 打包正式版.bat
 /UPSTREAM_PORT_REPORT_*.md
 /upstream-port-manifest*.json
+window.xml

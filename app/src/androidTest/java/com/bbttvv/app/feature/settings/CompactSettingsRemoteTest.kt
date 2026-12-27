@@ -48,9 +48,21 @@ class CompactSettingsRemoteTest {
         val canceled = CountDownLatch(1)
         val httpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
-            val body = if (request.url.encodedPath.endsWith("version.properties")) {
+            val body = if (request.url.host == "api.github.com") {
+                """{
+                    "tag_name": "v99.99.0",
+                    "assets": [
+                        {"name":"BBTTVV-99.99-arm64-v8a.apk","size":16384,"state":"uploaded",
+                         "browser_download_url":"https://github.com/momok-kk/BBTTVV/releases/download/v99.99.0/BBTTVV-99.99-arm64-v8a.apk"},
+                        {"name":"BBTTVV-99.99-armeabi-v7a.apk","size":16384,"state":"uploaded",
+                         "browser_download_url":"https://github.com/momok-kk/BBTTVV/releases/download/v99.99.0/BBTTVV-99.99-armeabi-v7a.apk"}
+                    ]
+                }""".toResponseBody()
+            } else if (request.url.host == "raw.githubusercontent.com") {
+                assertEquals("/momok-kk/BBTTVV/v99.99.0/version.properties", request.url.encodedPath)
                 "versionCode=1000\nversionName=99.99\n".toResponseBody()
             } else {
+                assertTrue(request.url.encodedPath.startsWith("/momok-kk/BBTTVV/releases/download/v99.99.0/"))
                 val call = chain.call()
                 object : ResponseBody() {
                     private val stream = object : Source {
