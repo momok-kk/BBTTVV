@@ -159,6 +159,7 @@ internal fun decodeSponsorBlockSegments(
         .filter { segment ->
             segment.videoID == bvid && segment.UUID.isNotBlank() &&
                 segment.category in categories && segment.actionType in actionTypes &&
+                SponsorActionType.supports(segment.category, segment.actionType) &&
                 segment.hasValidTimes()
         }
         .sortedBy { it.startTime }

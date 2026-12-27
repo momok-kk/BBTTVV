@@ -11,7 +11,7 @@ BBTTVV 是面向 Android TV 的第三方客户端，基于 Compose 及原生安�
 
 - **高清播放**：支持 4K / 1080P60 / HDR / Dolby Vision（需登录 / 大会员），在 TCL 电视测试可点亮
 - **推荐单同步**：同步上游推荐单，找不到喜欢的视频可开启推荐单功能
-- **空降助手**：接入 [BilibiliSponsorBlock 社区版](https://github.com/yingluom/BilibiliSponsorBlock)，按分 P 加载片段，可自动跳过恰饭片段
+- **空降助手**：接入 [BilibiliSponsorBlock 社区版](https://github.com/yingluom/BilibiliSponsorBlock)，按分 P 加载片段，可自动跳过恰饭、片头片尾与搬运视频的黑边填充片段，惊吓片段自动静音
 - **弹幕系统**：Protobuf 分段弹幕 + XML fallback + 游客 fallback，支持弹幕过滤、样式增强、关键词 / 正则屏蔽
 - **评论查看**：支持视频详情页和播放器内查看评论，建议在视频卡片中查看以避免详情页卡顿
 - **视频热力图**：类似 YouTube 的播放热度图效果

@@ -15,6 +15,9 @@ interface PlayerEngine {
     var playWhenReady: Boolean
     var volume: Float
 
+    /** 空降助手等临时静音覆盖；不清除基础音量，解除后恢复。 */
+    var muteOverride: Boolean
+
     fun seekTo(positionMs: Long)
     fun prepare()
     fun play()
@@ -41,11 +44,26 @@ internal class ExoPlayerEngine(
         set(value) {
             player.playWhenReady = value
         }
+    private var baseVolume: Float = player.volume
+    private var mutedByOverride: Boolean = false
+
     override var volume: Float
-        get() = player.volume
+        get() = baseVolume
         set(value) {
-            player.volume = value.coerceIn(0f, 2f)
+            baseVolume = value.coerceIn(0f, 2f)
+            applyEffectiveVolume()
         }
+
+    override var muteOverride: Boolean
+        get() = mutedByOverride
+        set(value) {
+            mutedByOverride = value
+            applyEffectiveVolume()
+        }
+
+    private fun applyEffectiveVolume() {
+        player.volume = if (mutedByOverride) 0f else baseVolume
+    }
 
     override fun seekTo(positionMs: Long) {
         player.seekTo(positionMs)

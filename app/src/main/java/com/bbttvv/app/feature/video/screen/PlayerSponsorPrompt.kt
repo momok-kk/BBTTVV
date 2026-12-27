@@ -58,7 +58,8 @@ internal fun buildSponsorProgressMarks(
             segment.actionType == SponsorActionType.POI || segment.category == SponsorCategory.POI_HIGHLIGHT -> {
                 SponsorProgressMarkKind.Point
             }
-            segment.isSkipType && config.isCategoryEnabled(segment.category) -> SponsorProgressMarkKind.Range
+            (segment.isSkipType || segment.isMuteType) &&
+                config.isCategoryEnabled(segment.category) -> SponsorProgressMarkKind.Range
             else -> return@mapNotNull null
         }
         if (config.markerMode == SponsorBlockMarkerMode.SPONSOR_ONLY &&

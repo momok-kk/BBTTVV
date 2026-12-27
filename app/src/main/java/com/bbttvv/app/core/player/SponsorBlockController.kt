@@ -39,6 +39,7 @@ internal class SponsorBlockController(
     private var loadSequence: Long = 0L
     private var segmentsBvid: String = ""
     private var segmentsCid: Long = 0L
+    private var muteOverrideActive: Boolean = false
 
     fun load(bvid: String, cid: Long) {
         reset()
@@ -71,9 +72,13 @@ internal class SponsorBlockController(
     suspend fun checkAndSkip(): Boolean {
         val engine = playerEngineProvider() ?: return false
         val loadedSegments = _segments.value
-        if (loadedSegments.isEmpty()) return false
+        if (loadedSegments.isEmpty()) {
+            clearMuteOverride(engine)
+            return false
+        }
 
         val sponsorConfig = resolveSponsorBlockConfig()
+        updateMuteState(engine, loadedSegments, sponsorConfig)
         if (cachedSegments !== loadedSegments || cachedConfig != sponsorConfig) {
             cachedSegments = loadedSegments
             cachedConfig = sponsorConfig
@@ -148,6 +153,7 @@ internal class SponsorBlockController(
     }
 
     fun reset() {
+        clearMuteOverride(playerEngineProvider())
         segmentsJob?.cancel()
         segmentsJob = null
         loadSequence += 1
@@ -161,6 +167,48 @@ internal class SponsorBlockController(
         _showSkipButton.value = false
         skippedSegmentIds.clear()
         reportedSegmentIds.clear()
+    }
+
+    /**
+     * 当前位置是否靠近静音片段（含 2 秒前瞻和 1 秒余量）。
+     * 播放器轮询据此在静音窗口附近提高检查频率，让短促惊吓片段及时静音并恢复。
+     */
+    fun hasMuteSegmentNear(positionMs: Long): Boolean {
+        val loadedSegments = _segments.value
+        if (loadedSegments.isEmpty()) return false
+        val sponsorConfig = resolveSponsorBlockConfig()
+        return hasSponsorMuteSegmentNear(
+            segments = loadedSegments,
+            currentPositionMs = positionMs,
+            isCategoryEnabled = sponsorConfig::isCategoryEnabled,
+        )
+    }
+
+    fun clearMute() {
+        clearMuteOverride(playerEngineProvider())
+    }
+
+    private fun updateMuteState(
+        engine: PlayerEngine,
+        segments: List<SponsorSegment>,
+        config: SponsorBlockConfig,
+    ) {
+        val shouldMute = findActiveSponsorMuteSegment(
+            segments = segments,
+            currentPositionMs = engine.currentPosition,
+            isCategoryEnabled = config::isCategoryEnabled,
+        ) != null
+        if (shouldMute != muteOverrideActive || engine.muteOverride != shouldMute) {
+            muteOverrideActive = shouldMute
+            engine.muteOverride = shouldMute
+        }
+    }
+
+    private fun clearMuteOverride(engine: PlayerEngine?) {
+        if (engine != null && engine.muteOverride) {
+            engine.muteOverride = false
+        }
+        muteOverrideActive = false
     }
 
     private fun reportViewed(segment: SponsorSegment) {

@@ -54,7 +54,7 @@ internal class PlayerMediaSourceCoordinator(
             "▶️ playDashVideo: referer=$referer, seekTo=${seekToMs}ms, reset=$resetPlayer, video=${videoUrl.take(50)}..."
         )
 
-        player.volume = PlayerSettingsCache.getVolumeCalibrationScale()
+        applyBaseVolume()
 
         val videoSource = buildProgressiveMediaSource(
             url = videoUrl,
@@ -97,7 +97,7 @@ internal class PlayerMediaSourceCoordinator(
         val dataSourceFactory = buildDefaultDataSourceFactory(referer) ?: return false
 
         return runCatching {
-            player.volume = PlayerSettingsCache.getVolumeCalibrationScale()
+            applyBaseVolume()
             val mediaSource = DashMediaSource.Factory(dataSourceFactory)
                 .createMediaSource(MediaItem.fromUri(manifestUri))
             player.setMediaSource(
@@ -140,7 +140,7 @@ internal class PlayerMediaSourceCoordinator(
             return
         }
 
-        player.volume = PlayerSettingsCache.getVolumeCalibrationScale()
+        applyBaseVolume()
         val mediaSources = cleanUrls.mapIndexed { index, url ->
             buildProgressiveMediaSource(
                 url = url,
@@ -166,7 +166,7 @@ internal class PlayerMediaSourceCoordinator(
         val player = requireExoPlayer("playVideo") ?: return
         Logger.d(tag, " playVideo: seekTo=${seekToMs}ms, url=${url.take(50)}...")
 
-        player.volume = PlayerSettingsCache.getVolumeCalibrationScale()
+        applyBaseVolume()
         player.setMediaItem(
             mediaItem = MediaItem.fromUri(url),
             start = resolvePlayerMediaStart(seekToMs, resetPosition = true),
@@ -191,7 +191,7 @@ internal class PlayerMediaSourceCoordinator(
             "▶️ playStreamingUrl: referer=$referer, seekTo=${seekToMs}ms, reset=$resetPlayer, url=${url.take(80)}..."
         )
 
-        player.volume = PlayerSettingsCache.getVolumeCalibrationScale()
+        applyBaseVolume()
         val mediaItem = MediaItem.fromUri(url)
         val dataSourceFactory = buildDefaultDataSourceFactory(referer)
 
@@ -216,6 +216,13 @@ internal class PlayerMediaSourceCoordinator(
     fun clear() {
         currentDashManifestFile?.takeIf { it.exists() }?.delete()
         currentDashManifestFile = null
+    }
+
+    /**
+     * 切换片源时重新应用校准音量；通过 PlayerEngine 写入，保留空降助手的临时静音覆盖。
+     */
+    private fun applyBaseVolume() {
+        playerProvider()?.volume = PlayerSettingsCache.getVolumeCalibrationScale()
     }
 
     private fun requireExoPlayer(operation: String): ExoPlayer? {

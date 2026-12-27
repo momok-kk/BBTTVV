@@ -491,11 +491,25 @@ private fun SponsorBlockPluginPanel(
             onClick = { plugin.setSkipFiller(!config.skipFiller) }
         )
         PluginCenterRowCard(
+            title = "填充内容/前黑后黑",
+            subtitle = "跳过搬运视频片头片尾的黑屏或与正片无关的填充画面。",
+            value = if (config.skipPadding) "已跳过" else "已保留",
+            isSubItem = true,
+            onClick = { plugin.setSkipPadding(!config.skipPadding) }
+        )
+        PluginCenterRowCard(
             title = "音乐中的非音乐片段",
             subtitle = "面向把电视当音乐播放器的场景；默认关闭，避免误伤访谈和现场内容。",
             value = "${config.musicOfftopicMode.categoryModeLabel()} -> ${nextMusicOfftopicMode.categoryModeLabel()}",
             isSubItem = true,
             onClick = { plugin.setMusicOfftopicMode(nextMusicOfftopicMode) }
+        )
+        PluginCenterRowCard(
+            title = "惊吓片段自动静音",
+            subtitle = "播放到突然大音量、跳脸等惊吓片段时临时静音，结束后恢复，不改变播放进度。",
+            value = if (config.muteJumpscare) "已静音" else "已保留",
+            isSubItem = true,
+            onClick = { plugin.setMuteJumpscare(!config.muteJumpscare) }
         )
         ProfileInfoCard(
             "已接入播放链路",

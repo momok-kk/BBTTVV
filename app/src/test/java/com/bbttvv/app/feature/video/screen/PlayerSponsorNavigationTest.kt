@@ -48,6 +48,24 @@ class PlayerSponsorNavigationTest {
         assertTrue(marks.drop(1).all { it.startFraction == it.endFraction })
     }
 
+    @Test
+    fun `mute segments draw ranges and stay out of navigation points`() {
+        val segments = listOf(
+            segment("jumpscare", 20f, SponsorCategory.JUMPSCARE, SponsorActionType.MUTE, endSeconds = 22f),
+        )
+
+        assertEquals(
+            listOf(SponsorProgressMarkKind.Range),
+            buildSponsorProgressMarks(
+                segments = segments,
+                durationMs = 60_000L,
+                enabled = true,
+                config = SponsorBlockConfig(markerModeRaw = SponsorBlockMarkerMode.ALL_SKIPPABLE.name),
+            ).map { it.kind },
+        )
+        assertTrue(buildSponsorNavigationOptions(segments).isEmpty())
+    }
+
     private fun segment(
         uuid: String,
         startSeconds: Float,

@@ -1132,6 +1132,7 @@ class PlayerViewModel : BasePlayerViewModel() {
                     )
                 }
 
+                val playbackPositionMs = getPlayerCurrentPosition()
                 val engine = playerEngine
                 if (
                     engine?.isPlaying == true &&
@@ -1141,10 +1142,18 @@ class PlayerViewModel : BasePlayerViewModel() {
                     checkAndSkipSponsor()
                 }
                 recoverFromBufferingStallIfNeeded()
-                val playbackPositionMs = getPlayerCurrentPosition()
                 interactiveVideoController.syncPlaybackPosition(playbackPositionMs)
                 danmakuVoteController.syncPlaybackPosition(playbackPositionMs)
-                delay(if (isDanmakuEnabled.value) 500L else 1000L)
+                val muteFocusedPolling = sponsorBlockEnabled &&
+                    sponsorSegments.value.isNotEmpty() &&
+                    hasSponsorMuteSegmentNear(playbackPositionMs)
+                delay(
+                    when {
+                        muteFocusedPolling -> 200L
+                        isDanmakuEnabled.value -> 500L
+                        else -> 1000L
+                    }
+                )
             }
         }
     }
@@ -1237,6 +1246,7 @@ class PlayerViewModel : BasePlayerViewModel() {
                 sponsorBlockEnabled = isEnabled
                 if (!isEnabled) {
                     dismissSponsorSkipButton()
+                    clearSponsorMute()
                 }
             }
         }
