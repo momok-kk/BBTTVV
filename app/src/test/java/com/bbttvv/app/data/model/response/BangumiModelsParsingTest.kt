@@ -112,7 +112,7 @@ class BangumiModelsParsingTest {
     }
 
     @Test
-    fun bangumiRepositoryLimitEpisodesInJsonFiltersCorrectly() {
+    fun streamedBangumiDetailKeepsHistoryEpisodeInBoundedList() {
         // 构建一个包含 25 集的超长剧集 JSON
         val episodeListJson = (1..25).map { index ->
             """
@@ -149,8 +149,9 @@ class BangumiModelsParsingTest {
         """.trimIndent()
 
         // 测试 targetEpId = 0，但有历史进度 (1022L) 时，它会自动识别并保留目标集数（第 22 集）
-        val processedJson = com.bbttvv.app.data.repository.BangumiRepository.limitEpisodesInJson(jsonString, maxEpisodes = 15, targetEpId = 0L)
-        val response = json.decodeFromString<BangumiDetailResponse>(processedJson)
+        val response = jsonString.byteInputStream().use {
+            com.bbttvv.app.data.repository.parseBangumiDetail(it, maxEpisodes = 15)
+        }
         val episodes = response.result?.episodes!!
         
         // 应该截取 15 集

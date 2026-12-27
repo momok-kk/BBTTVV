@@ -4,6 +4,7 @@ import com.bbttvv.app.data.model.response.*
 import okhttp3.ResponseBody
 import retrofit2.Response
 import retrofit2.http.GET
+import retrofit2.http.Streaming
 import retrofit2.http.POST
 import retrofit2.http.Query
 import retrofit2.http.QueryMap
@@ -38,7 +39,8 @@ interface BangumiApi {
         @Query("type") type: Int = 1
     ): com.bbttvv.app.data.model.response.BangumiIndexResponse
     
-    // 番剧详情 -  返回 ResponseBody 自行解析，防止 OOM
+    // 番剧详情由仓库流式解码，Retrofit 无需提前缓冲整个响应。
+    @Streaming
     @GET("pgc/view/web/season")
     suspend fun getSeasonDetail(
         @Query("season_id") seasonId: Long? = null,
